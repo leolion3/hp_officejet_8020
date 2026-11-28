@@ -1,6 +1,6 @@
 # HP OfficeJet Pro 8020 Series — Local Control UI & IPP/eSCL Proxy
 
-[![Build & Publish Docker Images](https://github.com/leolion3/hp_officejet_8020/actions/workflows/ci.yml/badge.svg)](https://github.com/leolion3/hp_officejet_8020/actions/workflows/ci.yml)
+[![CI/CD Pipeline](https://github.com/leolion3/hp_officejet_8020/actions/workflows/ci.yml/badge.svg?branch=main&v=2)](https://github.com/leolion3/hp_officejet_8020/actions/workflows/ci.yml)
 [![Docker Multi-Arch](https://img.shields.io/badge/platforms-amd64%20%7C%20arm64-blue)](https://github.com/leolion3/hp_officejet_8020/pkgs/container/hp_officejet_8020%2Fbackend)
 
 A self-hosted, cloud-free replacement for HP's Embedded Web Server (EWS) and HP Smart software, engineered for the **HP OfficeJet Pro 8020 series** (tested on SKU 8024, firmware `MALBECPP1N001.2530A.00`, and compatible with other HP LEDM / eSCL / IPP 2.0 printers).
