@@ -1,4 +1,4 @@
-"""Production FastAPI application factory, Web API, and OS-native IPP/eSCL proxy."""
+"""Production FastAPI application factory, Web API, SSE stream, and OS-native IPP/eSCL proxy."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI, File, Form, Query, Request, UploadFile
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from app.auth import HpAdaptiveAuth
 from app.config import PrinterSettings, load_settings
@@ -17,12 +17,17 @@ from app.exceptions import PrinterGatewayError, PrinterValidationError
 from app.gateway import HpPrinterGateway, PrinterGateway
 from app.schemas import (
     DashboardResponse,
+    DeviceInfo,
     HealthResponse,
+    LiveStatusResponse,
     PrintJobOptions,
     PrintJobResponse,
+    QuietModeUpdateRequest,
     RawEndpointResponse,
     ScanJobOptions,
 )
+from app.control_gateway import HpControlGateway
+from app.control_routes import control_router
 
 
 def create_app(settings: PrinterSettings | None = None) -> FastAPI:
@@ -30,19 +35,20 @@ def create_app(settings: PrinterSettings | None = None) -> FastAPI:
 
     Hoare Triple:
         {P}: settings is None or a validated PrinterSettings instance.
-        C:   Configure logging, async httpx pool + semaphore, handlers, and API/proxy routes.
+        C:   Configure logging, async httpx pool + semaphore, handlers, and routes.
         {Q}: Returns ready-to-serve FastAPI application.
     """
     resolved = settings or load_settings()
     _configure_logging(resolved.log_level)
     application = FastAPI(
         title="HP Local Control API & IPP Proxy",
-        version="2.0.0",
+        version="2.1.0",
         lifespan=_build_lifespan(resolved),
     )
     _register_exception_handlers(application)
     _register_api_routes(application, resolved)
     _register_network_proxy_routes(application)
+    application.include_router(control_router)
     return application
 
 
@@ -52,6 +58,7 @@ def _build_lifespan(settings: PrinterSettings):
         client = _create_http_client(settings)
         throttle = asyncio.Semaphore(settings.printer_max_concurrency)
         application.state.gateway = HpPrinterGateway(settings, client, throttle)
+        application.state.control_gateway = HpControlGateway(settings, client, throttle)
         try:
             yield
         finally:
@@ -83,6 +90,21 @@ def _register_api_routes(application: FastAPI, settings: PrinterSettings) -> Non
     @application.get("/api/dashboard", response_model=DashboardResponse)
     async def get_dashboard(request: Request) -> DashboardResponse:
         return await _resolve_gateway(request).fetch_dashboard()
+
+    @application.get("/api/status/live", response_model=LiveStatusResponse)
+    async def get_live_status(request: Request) -> LiveStatusResponse:
+        return await _resolve_gateway(request).fetch_live_status()
+
+    @application.get("/api/status/stream")
+    async def stream_live_status(request: Request) -> StreamingResponse:
+        """Push synchronous print/scan status events via Server-Sent Events."""
+        gateway = _resolve_gateway(request)
+        headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+        return StreamingResponse(_sse_status_generator(request, gateway), media_type="text/event-stream", headers=headers)
+
+    @application.put("/api/settings/quiet-mode", response_model=DeviceInfo)
+    async def update_quiet_mode(request: Request, payload: QuietModeUpdateRequest) -> DeviceInfo:
+        return await _resolve_gateway(request).set_quiet_mode(payload)
 
     @application.get("/api/printer-icon")
     async def get_printer_icon(request: Request) -> Response:
@@ -154,19 +176,25 @@ def _register_network_proxy_routes(application: FastAPI) -> None:
     @application.post("/ipp/print")
     @application.post("/ipp/printer")
     async def ipp_network_proxy(request: Request) -> Response:
-        """Transparent IPP 2.0 endpoint for macOS, Windows, Linux, iOS, and Android."""
         raw_body = await request.body()
         status_code, content, content_type = await _resolve_gateway(request).proxy_ipp_request(raw_body)
         return Response(content=content, status_code=status_code, media_type=content_type)
 
     @application.api_route("/eSCL/{subpath:path}", methods=["GET", "POST", "DELETE"])
     async def escl_network_proxy(request: Request, subpath: str) -> Response:
-        """Transparent eSCL/AirScan endpoint for desktop and mobile scanners."""
         body = await request.body() if request.method == "POST" else None
         status_code, content, headers = await _resolve_gateway(request).proxy_escl_request(
             request.method, subpath, body, request.headers.get("content-type")
         )
         return Response(content=content, status_code=status_code, headers=headers)
+
+
+async def _sse_status_generator(request: Request, gateway: PrinterGateway) -> AsyncIterator[str]:
+    # Loop invariant: each iteration emits one fresh LiveStatusResponse while client remains connected.
+    while not await request.is_disconnected():
+        snapshot = await gateway.fetch_live_status()
+        yield f"data: {snapshot.model_dump_json()}\n\n"
+        await asyncio.sleep(2.5)
 
 
 def _resolve_gateway(request: Request) -> PrinterGateway:

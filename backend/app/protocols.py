@@ -9,12 +9,14 @@ from app.schemas import (
     ConsumableItem,
     DeviceInfo,
     PrinterStatus,
+    QuietModeUpdateRequest,
     RangeSupport,
     ScanJobInfo,
     ScanJobOptions,
     ScannerCapabilities,
     ScannerState,
     ScanSourceCaps,
+    SupplySystemInfo,
     UsageMetrics,
 )
 
@@ -23,51 +25,114 @@ _SUPPORTED_COLORS = ("RGB24", "Grayscale8", "BlackAndWhite1")
 
 
 def parse_device_info(xml_text: str) -> DeviceInfo:
-    """Extract hardware model, SKU, firmware, duplex, quiet mode, and RAM from ProductConfigDyn.
+    """Extract full software, firmware, hardware, power, and RAM/ROM telemetry.
 
     Hoare Triple:
-        {P}: xml_text is any string (empty or XML).
-        C:   Extract ProductInformation, ProductSettings, and Memory fields.
-        {Q}: Returns DeviceInfo populated from XML or safe defaults.
+        {P}: xml_text is any string (empty or ProductConfigDyn XML).
+        C:   Extract root LEDM version, ProductInformation, ProductSettings, and Memory nodes.
+        {Q}: Returns DeviceInfo populated with all available hardware/software fields.
     """
     root = _safe_parse_xml(xml_text)
     if root is None:
         return DeviceInfo()
-    prod_info = _first_element(root, "ProductInformation") or root
+    ledm_ver = _direct_child(root, "Version")
+    info = _first_element(root, "ProductInformation") or root
+    fw_ver = _direct_child(info, "Version") or info
+    mfr = _first_element(info, "Manufacturer")
+    region = _first_element(info, "RegionInformation")
+    quiet = _first_element(root, "QuietPrintModeSchedule")
+    ram_kb, rom_kb = _extract_storage_slots(root)
+    start_t, stop_t = _extract_quiet_times(quiet)
     return DeviceInfo(
-        model=_find_text(prod_info, "MakeAndModel", "HP OfficeJet Pro"),
-        sku=_find_text(prod_info, "SKUIdentifier"),
-        firmware=_find_text(prod_info, "Revision", "Unknown"),
-        firmware_date=_find_text(prod_info, "Date"),
-        serial_number=_find_text(prod_info, "SerialNumber"),
-        product_number=_find_text(prod_info, "ProductNumber"),
+        model=_find_text(info, "MakeAndModel", "HP OfficeJet Pro"),
+        sku=_find_text(info, "SKUIdentifier"),
+        firmware=_find_text(fw_ver, "Revision", "Unknown"),
+        firmware_date=_find_text(fw_ver, "Date"),
+        firmware_download_id=_find_text(info, "FirmwareDownloadID"),
+        ledm_revision=_find_text(ledm_ver, "Revision") if ledm_ver is not None else "",
+        ledm_date=_find_text(ledm_ver, "Date") if ledm_ver is not None else "",
+        serial_number=_find_text(info, "SerialNumber"),
+        product_number=_find_text(info, "ProductNumber"),
+        service_id=_find_text(info, "ServiceID"),
+        derivative_number=_find_text(info, "ProductDerivativeNumber"),
+        derivative_status=_find_text(info, "ProductDerivativeFlavorStatus"),
+        woobe_series_id=_find_text(info, "WOOBESeriesID"),
+        manufacturer_date=_find_text(mfr, "Date") if mfr is not None else "",
         hostname=_find_first_text(root, ("DeviceName", "Hostname", "BonjourName"), ""),
-        uuid=_find_text(prod_info, "UUID"),
+        uuid=_find_text(info, "UUID"),
         region=_find_text(root, "CountryAndRegionName"),
-        duplex_installed=_find_text(prod_info, "DuplexUnit").lower() == "installed",
+        region_id=_find_text(region, "RegionIdentifier") if region is not None else "",
+        region_attempts_remaining=_parse_optional_int(
+            _find_text(region, "SuccessfulAttemptsRemaining") if region is not None else ""
+        ),
+        language=_find_text(root, "DeviceLanguage"),
+        available_languages_count=len(_iter_elements(info, "Language")),
+        password_set=_find_text(info, "PasswordStatus").lower() == "set",
+        oobe_phase=_find_text(root, "OobePhase"),
+        device_timestamp=_find_text(root, "TimeStamp"),
+        duplex_installed=_find_text(info, "DuplexUnit").lower() == "installed",
+        duplex_binding=_find_text(root, "DuplexBindingOption"),
+        fax_installed=_find_text(root, "Fax").lower() == "yes",
+        display_type=_find_text(root, "Display"),
+        display_contrast=_parse_optional_int(_find_text(root, "Contrast")),
+        control_panel_access=_find_text(root, "ControlPanelAccess"),
+        power_save=_find_text(root, "PowerSave"),
+        power_save_timeout=_find_text(root, "PowerSaveTimeout"),
+        auto_off_time=_find_text(root, "AutoOffTime"),
+        deep_sleep_mode=_find_text(root, "DeepSleepEnergyUsageMode"),
         quiet_mode_enabled=_find_text(root, "QuietPrintMode").lower() == "enabled",
-        quiet_schedule=_extract_quiet_schedule(root),
+        quiet_schedule_enabled=(_find_text(quiet, "State").lower() == "enabled") if quiet is not None else False,
+        quiet_schedule_active=(_find_text(quiet, "IsActive").lower() == "true") if quiet is not None else False,
+        quiet_start_time=start_t,
+        quiet_stop_time=stop_t,
+        quiet_schedule=f"{start_t}–{stop_t}" if start_t and stop_t else "",
         memory_available_kb=_parse_optional_int(_find_text(root, "AvailableMemory")),
         memory_total_kb=_parse_optional_int(_find_text(root, "TotalMemory")),
+        ram_capacity_kb=ram_kb,
+        rom_capacity_kb=rom_kb,
+    )
+
+
+def parse_supply_system(config_xml: str) -> SupplySystemInfo:
+    """Extract global supply configuration and supported cartridge models.
+
+    Hoare Triple:
+        {P}: config_xml is ConsumableConfigDyn XML (possibly empty).
+        C:   Parse ProductConsumableInfo flags and SupportedConsumable lists.
+        {Q}: Returns SupplySystemInfo populated with device supply policy settings.
+    """
+    root = _safe_parse_xml(config_xml)
+    if root is None:
+        return SupplySystemInfo()
+    info = _first_element(root, "ProductConsumableInfo")
+    if info is None:
+        return SupplySystemInfo()
+    return SupplySystemInfo(
+        alignment_mode=_find_text(info, "AlignmentMode"),
+        chip_info_mode=_find_text(info, "CartridgeChipInfo"),
+        slot_direction=_find_text(info, "ConsumableSlotDirection"),
+        ik_code=_find_text(info, "IK"),
+        single_cartridge_mode=_find_text(info, "SingleCartridgeMode"),
+        store_usage_data=_find_text(info, "StoreUsageData"),
+        anti_theft_mode=_find_text(info, "AntiTheftMode"),
+        subscription_level=_parse_optional_int(_find_text(info, "MarkingAgentSubscriptionLevel")),
+        supported_models=_extract_supported_models(info),
     )
 
 
 def parse_consumables(config_xml: str, usage_xml: str = "") -> list[ConsumableItem]:
-    """Merge ConsumableConfigDyn and ConsumableSubunit telemetry into rich cartridge records.
+    """Merge ConsumableConfigDyn and ConsumableSubunit telemetry into extended cartridge records.
 
     Hoare Triple:
         {P}: config_xml and usage_xml are XML strings (possibly empty).
-        C:   Parse ConsumableInfo nodes and enrich with raw drop/percentage telemetry by station.
+        C:   Parse ConsumableInfo nodes and enrich with drop, prime, and status-bit telemetry.
         {Q}: Returns ordered list of ConsumableItem entries.
     """
     root = _safe_parse_xml(config_xml)
     if root is None:
         return []
     usage_by_station = _index_consumable_usage(usage_xml)
-    return [
-        _project_consumable(node, usage_by_station)
-        for node in _iter_elements(root, "ConsumableInfo")
-    ]
+    return [_project_consumable(node, usage_by_station) for node in _iter_elements(root, "ConsumableInfo")]
 
 
 def parse_status(xml_text: str) -> PrinterStatus:
@@ -88,7 +153,7 @@ def parse_status(xml_text: str) -> PrinterStatus:
 
 
 def parse_usage(xml_text: str) -> UsageMetrics:
-    """Extract lifetime print, scan, duplex, jam, and ink consumption counters.
+    """Extract lifetime print, scan, duplex, jam, quiet-mode, and ink counters.
 
     Hoare Triple:
         {P}: xml_text is any string (empty or XML).
@@ -101,6 +166,7 @@ def parse_usage(xml_text: str) -> UsageMetrics:
     printer = _first_element(root, "PrinterSubunit") or root
     scanner = _first_element(root, "ScannerEngineSubunit") or root
     ink_node = _first_element(printer, "CumulativeMarkingAgentUsed")
+    quiet_node = _first_element(printer, "QuietModeImpressions")
     return UsageMetrics(
         total_impressions=_parse_optional_int(_find_text(printer, "TotalImpressions")),
         monochrome_impressions=_parse_optional_int(_find_text(printer, "MonochromeImpressions")),
@@ -113,17 +179,12 @@ def parse_usage(xml_text: str) -> UsageMetrics:
         jams=_parse_optional_int(_find_text(printer, "JamEvents")),
         mispicks=_parse_optional_int(_find_text(printer, "MispickEvents")),
         total_ink_used_ml=_parse_optional_float(_find_text(ink_node, "ValueFloat") if ink_node is not None else ""),
+        quiet_mode_impressions=_parse_optional_int(_find_text(quiet_node, "TotalImpressions") if quiet_node is not None else ""),
     )
 
 
 def parse_scanner_state(xml_text: str) -> ScannerState:
-    """Extract scanner state, ADF state, and recent job records from eSCL ScannerStatus XML.
-
-    Hoare Triple:
-        {P}: xml_text is any string (empty or XML).
-        C:   Read State, AdfState, and up to 10 JobInfo elements.
-        {Q}: Returns ScannerState with normalized state strings and job list.
-    """
+    """Extract scanner state, ADF state, and recent job records from eSCL ScannerStatus XML."""
     root = _safe_parse_xml(xml_text)
     if root is None:
         return ScannerState()
@@ -136,13 +197,7 @@ def parse_scanner_state(xml_text: str) -> ScannerState:
 
 
 def parse_scanner_capabilities(xml_text: str) -> ScannerCapabilities:
-    """Extract distinct Platen and ADF limits plus Brightness/Contrast/Threshold ranges.
-
-    Hoare Triple:
-        {P}: xml_text is any string (empty or XML).
-        C:   Parse PlatenInputCaps, AdfSimplexInputCaps, FeederCapacity, and range supports.
-        {Q}: Returns ScannerCapabilities matching exact device hardware bounds.
-    """
+    """Extract distinct Platen and ADF limits plus Brightness/Contrast/Threshold ranges."""
     root = _safe_parse_xml(xml_text)
     if root is None:
         return ScannerCapabilities()
@@ -158,14 +213,39 @@ def parse_scanner_capabilities(xml_text: str) -> ScannerCapabilities:
     )
 
 
-def build_escl_scan_xml(options: ScanJobOptions, effective_format: str) -> bytes:
-    """Build an eSCL 2.63 ScanSettings XML payload with region, PPI, and tone controls.
+def build_quiet_mode_xml(payload: QuietModeUpdateRequest) -> bytes:
+    """Build an LEDM ProductConfigDyn PUT payload to toggle Quiet Print Mode and schedule.
 
     Hoare Triple:
-        {P}: options validated against hardware limits; effective_format is valid eSCL MIME.
-        C:   Serialize ScanSettings including ScanRegions, Brightness, Contrast, and Threshold.
-        {Q}: Returns UTF-8 XML bytes accepted by POST /eSCL/ScanJobs.
+        {P}: payload contains validated booleans and HH:MM start/stop times.
+        C:   Serialize prdcfgdyn2:ProductConfigDyn with QuietPrintMode and QuietPrintModeSchedule.
+        {Q}: Returns UTF-8 XML bytes ready for PUT /DevMgmt/ProductConfigDyn.xml.
     """
+    mode_str = "enabled" if payload.enabled else "disabled"
+    sched_str = "enabled" if (payload.enabled and payload.schedule_enabled) else "disabled"
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<prdcfgdyn2:ProductConfigDyn '
+        'xmlns:dd="http://www.hp.com/schemas/imaging/con/dictionaries/1.0/" '
+        'xmlns:prdcfgdyn="http://www.hp.com/schemas/imaging/con/ledm/productconfigdyn/2007/11/05" '
+        'xmlns:prdcfgdyn2="http://www.hp.com/schemas/imaging/con/ledm/productconfigdyn/2009/03/16">'
+        "<prdcfgdyn2:ProductSettings>"
+        f"<dd:QuietPrintMode>{mode_str}</dd:QuietPrintMode>"
+        "<prdcfgdyn2:QuietPrintModeSchedule>"
+        f"<prdcfgdyn:State>{sched_str}</prdcfgdyn:State>"
+        "<prdcfgdyn:TimeSettings><prdcfgdyn:TimeSetting>"
+        f"<prdcfgdyn:StartTime>{payload.start_time}:00.0Z</prdcfgdyn:StartTime>"
+        f"<prdcfgdyn:StopTime>{payload.stop_time}:00.0Z</prdcfgdyn:StopTime>"
+        "</prdcfgdyn:TimeSetting></prdcfgdyn:TimeSettings>"
+        "</prdcfgdyn2:QuietPrintModeSchedule>"
+        "</prdcfgdyn2:ProductSettings>"
+        "</prdcfgdyn2:ProductConfigDyn>"
+    )
+    return xml.encode("utf-8")
+
+
+def build_escl_scan_xml(options: ScanJobOptions, effective_format: str) -> bytes:
+    """Build an eSCL 2.63 ScanSettings XML payload with region, PPI, and tone controls."""
     threshold_tag = (
         f"<scan:Threshold>{options.threshold}</scan:Threshold>"
         if options.color_mode == "BlackAndWhite1"
@@ -186,25 +266,52 @@ def build_escl_scan_xml(options: ScanJobOptions, effective_format: str) -> bytes
         f"<scan:Brightness>{options.brightness}</scan:Brightness>"
         f"<scan:Contrast>{options.contrast}</scan:Contrast>"
         f"{threshold_tag}"
-        "<pwg:ScanRegions>"
-        "<pwg:ScanRegion>"
+        "<pwg:ScanRegions><pwg:ScanRegion>"
         "<pwg:ContentRegionUnits>escl:ThreeHundredthsOfInches</pwg:ContentRegionUnits>"
-        f"<pwg:Height>{options.height}</pwg:Height>"
-        f"<pwg:Width>{options.width}</pwg:Width>"
-        f"<pwg:XOffset>{options.x_offset}</pwg:XOffset>"
-        f"<pwg:YOffset>{options.y_offset}</pwg:YOffset>"
-        "</pwg:ScanRegion>"
-        "</pwg:ScanRegions>"
-        "</scan:ScanSettings>"
+        f"<pwg:Height>{options.height}</pwg:Height><pwg:Width>{options.width}</pwg:Width>"
+        f"<pwg:XOffset>{options.x_offset}</pwg:XOffset><pwg:YOffset>{options.y_offset}</pwg:YOffset>"
+        "</pwg:ScanRegion></pwg:ScanRegions></scan:ScanSettings>"
     )
     return xml.encode("utf-8")
 
 
-def _index_consumable_usage(usage_xml: str) -> dict[str, dict[str, int | None]]:
+def _extract_storage_slots(root: ET.Element) -> tuple[int | None, int | None]:
+    ram_kb, rom_kb = None, None
+    # Loop invariant: ram_kb and rom_kb hold capacities seen in prior DigitalStorageConfig nodes.
+    for node in _iter_elements(root, "DigitalStorageConfig"):
+        kind = _find_text(node, "DigitalStorageTypeEnum").lower()
+        cap = _parse_optional_int(_find_text(node, "MaxCapacity"))
+        if kind == "ram":
+            ram_kb = cap
+        elif kind == "rom":
+            rom_kb = cap
+    return ram_kb, rom_kb
+
+
+def _extract_quiet_times(quiet_node: ET.Element | None) -> tuple[str, str]:
+    if quiet_node is None:
+        return "22:00", "08:00"
+    start = _find_text(quiet_node, "StartTime")[:5] or "22:00"
+    stop = _find_text(quiet_node, "StopTime")[:5] or "08:00"
+    return start, stop
+
+
+def _extract_supported_models(info: ET.Element) -> dict[str, list[str]]:
+    supported: dict[str, list[str]] = {}
+    # Loop invariant: supported maps every visited ConsumableLabelCode to its selectibility numbers.
+    for item in _iter_elements(info, "SupportedConsumable"):
+        code = _find_text(item, "ConsumableLabelCode")
+        if code:
+            supported[code] = _collect_unique_texts(item, "ConsumableSelectibilityNumber")
+    return supported
+
+
+def _index_consumable_usage(usage_xml: str) -> dict[str, dict[str, object]]:
     root = _safe_parse_xml(usage_xml)
     if root is None:
         return {}
-    indexed: dict[str, dict[str, int | None]] = {}
+    indexed: dict[str, dict[str, object]] = {}
+    # Loop invariant: indexed maps visited station IDs to their usage sub-dicts.
     for node in _iter_elements(root, "Consumable"):
         station = _find_text(node, "ConsumableStation")
         if station:
@@ -212,18 +319,26 @@ def _index_consumable_usage(usage_xml: str) -> dict[str, dict[str, int | None]]:
     return indexed
 
 
-def _extract_consumable_usage(node: ET.Element) -> dict[str, int | None]:
+def _extract_consumable_usage(node: ET.Element) -> dict[str, object]:
     hp_drops, svc_drops = _extract_drop_counts(node)
+    used_node = _first_element(node, "CumulativeMarkingAgentUsed")
     return {
         "raw_level": _parse_optional_int(_find_text(node, "ConsumableRawPercentageLevelRemaining")),
         "hp_drops": hp_drops,
         "service_drops": svc_drops,
+        "cumulative_count": _parse_optional_int(_find_text(node, "CumulativeConsumableCount")),
+        "cumulative_used_ml": _parse_optional_float(_find_text(used_node, "ValueFloat") if used_node is not None else ""),
+        "status_bits": _find_text(node, "SupplyStatusBits"),
+        "post_ink_alerts": _parse_optional_int(_find_text(node, "PostInkAlertCounter")),
+        "prime_events": _parse_optional_int(_find_text(node, "PrimeEventCounter")),
+        "prime_l0": _parse_optional_int(_find_text(node, "PrimeEventLevel0Counter")),
+        "prime_l1": _parse_optional_int(_find_text(node, "PrimeEventLevel1Counter")),
+        "prime_l2": _parse_optional_int(_find_text(node, "PrimeEventLevel2Counter")),
     }
 
 
 def _extract_drop_counts(node: ET.Element) -> tuple[int | None, int | None]:
-    hp_drops: int | None = None
-    svc_drops: int | None = None
+    hp_drops, svc_drops = None, None
     for entry in _iter_elements(node, "UsageByMarkingAgentCount"):
         kind = _find_text(entry, "MarkingAgentCountType")
         count = _parse_optional_int(_find_text(entry, "MarkingAgentCount"))
@@ -235,7 +350,7 @@ def _extract_drop_counts(node: ET.Element) -> tuple[int | None, int | None]:
 
 
 def _project_consumable(
-    node: ET.Element, usage_by_station: dict[str, dict[str, int | None]]
+    node: ET.Element, usage_by_station: dict[str, dict[str, object]]
 ) -> ConsumableItem:
     label = _find_text(node, "ConsumableLabelCode", "Unknown")
     station = _find_text(node, "ConsumableStation", "")
@@ -243,19 +358,37 @@ def _project_consumable(
     cap_raw = _parse_optional_int(_find_text(node, "MaxCapacity"))
     is_head = label.upper() == "CMYK" or _find_text(node, "ConsumableTypeEnum").lower() == "printhead"
     install_node = _first_element(node, "Installation")
+    mfr_node = _first_element(node, "Manufacturer")
     return ConsumableItem(
         label=label,
         level=_parse_optional_int(_find_text(node, "ConsumablePercentageLevelRemaining")),
-        raw_level=extra.get("raw_level"),
+        raw_level=_as_opt_int(extra.get("raw_level")),
         state=_find_text(node, "ConsumableState", "Unknown"),
         measured_state=_find_text(node, "MeasuredQuantityState"),
         station=station,
         product_number=_find_text(node, "ConsumableSelectibilityNumber"),
+        serial_number=_find_text(node, "SerialNumber"),
+        unique_id=_find_first_text(node, ("ConsumableUniqueID", "ConsumableID"), ""),
+        family_name=_find_text(node, "ConsumableFamilyName"),
+        sub_brand=_find_text(node, "ConsumableSubBrand"),
+        manufacturer=_find_text(mfr_node, "Name") if mfr_node is not None else "",
+        manufacture_date=_find_text(mfr_node, "Date") if mfr_node is not None else "",
+        region_id=_find_text(node, "RegionIdentifier"),
+        level_style=_find_text(node, "ConsumableLevelMessagingStyle"),
         capacity_ml=round(cap_raw / 10.0, 1) if cap_raw is not None else None,
         install_date=_find_text(install_node, "Date") if install_node is not None else "",
         last_used_date=_find_text(node, "ConsumableLastUsedDate"),
-        hp_drops=extra.get("hp_drops"),
-        service_drops=extra.get("service_drops"),
+        hp_drops=_as_opt_int(extra.get("hp_drops")),
+        service_drops=_as_opt_int(extra.get("service_drops")),
+        cumulative_count=_as_opt_int(extra.get("cumulative_count")),
+        cumulative_used_ml=_as_opt_float(extra.get("cumulative_used_ml")),
+        status_bits=str(extra.get("status_bits") or ""),
+        post_ink_alerts=_as_opt_int(extra.get("post_ink_alerts")),
+        prime_events=_as_opt_int(extra.get("prime_events")),
+        prime_l0=_as_opt_int(extra.get("prime_l0")),
+        prime_l1=_as_opt_int(extra.get("prime_l1")),
+        prime_l2=_as_opt_int(extra.get("prime_l2")),
+        raw_data_hex=_find_text(node, "ConsumableRawData"),
         is_refilled=_find_text(node, "IsRefilled").lower() == "true",
         is_printhead=is_head,
     )
@@ -273,8 +406,7 @@ def _project_alert(node: ET.Element) -> AlertEntry:
 
 def _parse_adf_caps(adf_node: ET.Element) -> ScanSourceCaps:
     caps_node = _first_element(adf_node, "AdfSimplexInputCaps") or adf_node
-    capacity = _parse_optional_int(_find_text(adf_node, "FeederCapacity"))
-    return _parse_source_caps(caps_node, capacity)
+    return _parse_source_caps(caps_node, _parse_optional_int(_find_text(adf_node, "FeederCapacity")))
 
 
 def _parse_source_caps(node: ET.Element, feeder_capacity: int | None) -> ScanSourceCaps:
@@ -291,23 +423,19 @@ def _parse_source_caps(node: ET.Element, feeder_capacity: int | None) -> ScanSou
     )
 
 
-def _parse_range(
-    root: ET.Element, tag: str, default_min: int, default_max: int, default_norm: int
-) -> RangeSupport:
+def _parse_range(root: ET.Element, tag: str, d_min: int, d_max: int, d_norm: int) -> RangeSupport:
     node = _first_element(root, tag)
     if node is None:
-        return RangeSupport(min=default_min, max=default_max, normal=default_norm)
+        return RangeSupport(min=d_min, max=d_max, normal=d_norm)
     return RangeSupport(
-        min=_parse_optional_int(_find_text(node, "Min")) or default_min,
-        max=_parse_optional_int(_find_text(node, "Max")) or default_max,
-        normal=_parse_optional_int(_find_text(node, "Normal")) or default_norm,
+        min=_parse_optional_int(_find_text(node, "Min")) or d_min,
+        max=_parse_optional_int(_find_text(node, "Max")) or d_max,
+        normal=_parse_optional_int(_find_text(node, "Normal")) or d_norm,
     )
 
 
-def _extract_quiet_schedule(root: ET.Element) -> str:
-    start = _find_text(root, "StartTime")[:5]
-    stop = _find_text(root, "StopTime")[:5]
-    return f"{start}–{stop}" if start and stop else ""
+def _direct_child(parent: ET.Element, target: str) -> ET.Element | None:
+    return next((child for child in parent if _local_name(child.tag) == target), None)
 
 
 def _safe_parse_xml(xml_text: str) -> ET.Element | None:
@@ -353,7 +481,6 @@ def _find_first_text(element: ET.Element, targets: tuple[str, ...], default: str
 
 
 def _collect_unique_texts(root: ET.Element, target: str) -> list[str]:
-    # Loop invariant: seen holds every distinct non-empty text visited so far in order.
     seen: list[str] = []
     for text in _iter_matching_texts(root, target):
         if text not in seen:
@@ -393,3 +520,11 @@ def _parse_optional_float(raw: str) -> float | None:
         return float(raw) if raw else None
     except ValueError:
         return None
+
+
+def _as_opt_int(val: object) -> int | None:
+    return val if isinstance(val, int) else None
+
+
+def _as_opt_float(val: object) -> float | None:
+    return val if isinstance(val, (int, float)) else None

@@ -1,0 +1,237 @@
+/* ==========================================================================
+   Glassmorphic Dark Material Theme — HP OfficeJet Pro 8020 Control
+   ========================================================================== */
+
+:root {
+  --gd-accent: #38bdf8;
+  --gd-accent-2: #818cf8;
+  --gd-glass-bg: rgba(15, 23, 42, 0.58);
+  --gd-glass-border: rgba(148, 163, 184, 0.16);
+  --gd-glass-border-hover: rgba(56, 189, 248, 0.45);
+  --gd-radius: 14px;
+}
+
+[data-md-color-scheme="slate"] {
+  --md-default-bg-color: #07090f;
+  --md-default-bg-color--light: #0d121f;
+  --md-code-bg-color: #0b0f19;
+  --md-primary-fg-color: #0b101b;
+  --md-accent-fg-color: #38bdf8;
+  --md-typeset-a-color: #38bdf8;
+}
+
+[data-md-color-scheme="slate"] body {
+  background-color: #07090f;
+  background-image:
+    radial-gradient(ellipse 75% 45% at 85% -5%, rgba(56, 189, 248, 0.14), transparent),
+    radial-gradient(ellipse 55% 35% at 10% 10%, rgba(99, 102, 241, 0.11), transparent);
+  background-attachment: fixed;
+}
+
+/* Display typography */
+.md-typeset h1,
+.md-typeset h2,
+.md-typeset h3,
+.md-header__topic {
+  font-family: "Space Grotesk", "Inter", system-ui, sans-serif;
+  letter-spacing: -0.02em;
+}
+
+/* Frosted glass top bar & tabs */
+[data-md-color-scheme="slate"] .md-header,
+[data-md-color-scheme="slate"] .md-tabs {
+  background: rgba(9, 12, 20, 0.72);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-bottom: 1px solid var(--gd-glass-border);
+  box-shadow: none;
+}
+
+/* Hero Banner */
+.hero-glass {
+  position: relative;
+  overflow: hidden;
+  padding: 2.4rem 2rem;
+  margin-bottom: 2rem;
+  border-radius: 18px;
+  border: 1px solid var(--gd-glass-border);
+  background: linear-gradient(135deg, rgba(15, 23, 42, 0.82), rgba(14, 165, 233, 0.12));
+  backdrop-filter: blur(18px);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+}
+
+[data-md-color-scheme="default"] .hero-glass {
+  background: linear-gradient(135deg, rgba(241, 245, 249, 0.9), rgba(224, 242, 254, 0.8));
+  border-color: rgba(15, 23, 42, 0.1);
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.08);
+}
+
+.hero-badge {
+  display: inline-block;
+  padding: 0.25rem 0.7rem;
+  margin-bottom: 0.85rem;
+  border-radius: 999px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #38bdf8;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+
+.hero-glass h1 {
+  margin: 0 0 0.6rem !important;
+  font-size: clamp(1.75rem, 3.2vw, 2.5rem);
+  font-weight: 700;
+  line-height: 1.15;
+}
+
+.hero-glass p {
+  max-width: 68ch;
+  font-size: 1rem;
+  opacity: 0.88;
+  margin-bottom: 1.4rem;
+}
+
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.md-typeset .md-button {
+  border-radius: 10px;
+  font-weight: 600;
+  padding: 0.55rem 1.2rem;
+  transition: transform 0.15s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+.md-typeset .md-button--primary {
+  background: linear-gradient(135deg, #38bdf8, #0284c7);
+  border-color: transparent;
+  color: #04070d !important;
+  box-shadow: 0 8px 24px rgba(56, 189, 248, 0.28);
+}
+
+.md-typeset .md-button--primary:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 12px 30px rgba(56, 189, 248, 0.42);
+}
+
+/* Glass Feature Cards (Material .grid.cards enhancement) */
+[data-md-color-scheme="slate"] .md-typeset .grid.cards > ul > li,
+[data-md-color-scheme="slate"] .md-typeset .grid.cards > ol > li {
+  background: var(--gd-glass-bg);
+  border: 1px solid var(--gd-glass-border);
+  border-radius: var(--gd-radius);
+  backdrop-filter: blur(12px);
+  transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+[data-md-color-scheme="slate"] .md-typeset .grid.cards > ul > li:hover,
+[data-md-color-scheme="slate"] .md-typeset .grid.cards > ol > li:hover {
+  border-color: var(--gd-glass-border-hover);
+  transform: translateY(-2px);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.35);
+}
+
+/* Framed Screenshots */
+.md-typeset img.shot {
+  border-radius: 14px;
+  border: 1px solid var(--gd-glass-border);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.48);
+  transition: transform 0.2s ease, border-color 0.2s ease;
+}
+
+.md-typeset img.shot:hover {
+  border-color: var(--gd-glass-border-hover);
+}
+
+/* Refined Code Blocks & Tables */
+[data-md-color-scheme="slate"] .md-typeset pre > code {
+  border: 1px solid var(--gd-glass-border);
+  border-radius: 12px;
+}
+
+[data-md-color-scheme="slate"] .md-typeset table:not([class]) {
+  background: rgba(15, 23, 42, 0.45);
+  border: 1px solid var(--gd-glass-border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+[data-md-color-scheme="slate"] .md-typeset table:not([class]) th {
+  background: rgba(30, 41, 59, 0.65);
+  font-family: "Space Grotesk", sans-serif;
+  text-transform: uppercase;
+  font-size: 0.72rem;
+  letter-spacing: 0.06em;
+}
+
+[data-md-color-scheme="slate"] .md-typeset .admonition {
+  background: rgba(15, 23, 42, 0.65);
+  border-radius: 12px;
+  backdrop-filter: blur(10px);
+}
+
+.demo-card {
+  background: rgba(13, 18, 29, 0.75);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 16px;
+  padding: 0.7rem;
+  text-align: center;
+  transition: transform 0.2s ease, border-color 0.2s ease;
+}
+
+.demo-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+.demo-card img,
+.md-typeset img.shot {
+  border-radius: 10px;
+  width: 100%;
+  display: block;
+  cursor: zoom-in;
+}
+
+.md-typeset img.shot {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.demo-card p {
+  margin: 0.65rem 0 0.2rem;
+  font-size: 0.88rem;
+  color: #9fb0c4;
+}
+
+/* Click-to-expand lightbox overlay */
+.gd-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(4, 7, 14, 0.88);
+  backdrop-filter: blur(10px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+  cursor: zoom-out;
+  padding: 2rem;
+}
+
+.gd-lightbox.open {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.gd-lightbox img {
+  max-width: 92vw;
+  max-height: 90vh;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7);
+}

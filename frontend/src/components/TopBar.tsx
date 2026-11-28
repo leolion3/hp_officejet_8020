@@ -2,7 +2,32 @@
 
 import type { DeviceInfo } from "@/types/printer";
 
-export type WorkspaceTab = "overview" | "print" | "scan" | "connect" | "inspector";
+export type WorkspaceTab =
+  | "print"
+  | "scan"
+  | "overview"
+  | "system"
+  | "maintenance"
+  | "network"
+  | "logs"
+  | "connect"
+  | "inspector";
+
+export const TAB_META: Record<WorkspaceTab, { label: string; icon: string }> = {
+  print: { label: "Print", icon: "fa-print" },
+  scan: { label: "Scan", icon: "fa-expand" },
+  overview: { label: "Overview", icon: "fa-gauge-high" },
+  system: { label: "System & Ink", icon: "fa-microchip" },
+  maintenance: { label: "Maintenance", icon: "fa-wrench" },
+  network: { label: "Network & FW", icon: "fa-shield-halved" },
+  logs: { label: "Jobs & Logs", icon: "fa-clipboard-list" },
+  connect: { label: "Connect OS", icon: "fa-network-wired" },
+  inspector: { label: "Raw XML", icon: "fa-code" },
+};
+
+const PRIMARY_TABS: WorkspaceTab[] = ["print", "scan"];
+const CORE_TABS: WorkspaceTab[] = ["overview", "system", "maintenance", "network", "logs"];
+const TOOL_TABS: WorkspaceTab[] = ["connect", "inspector"];
 
 interface TopBarProps {
   device: DeviceInfo;
@@ -11,49 +36,83 @@ interface TopBarProps {
   isOnline: boolean;
   loading: boolean;
   pollSec: number;
-  activeTab: WorkspaceTab;
+  activeTabs: WorkspaceTab[];
+  multiTabMode: boolean;
   alertCount: number;
   snapshotCount: number;
   onPollChange: (seconds: number) => void;
   onRefresh: () => void;
-  onTabChange: (tab: WorkspaceTab) => void;
+  onSelectTab: (tab: WorkspaceTab, additive: boolean) => void;
+  onToggleMultiTab: () => void;
 }
-
-const TABS: Array<{ id: WorkspaceTab; label: string; icon: string }> = [
-  { id: "overview", label: "Overview", icon: "fa-gauge-high" },
-  { id: "print", label: "Print Dialog", icon: "fa-print" },
-  { id: "scan", label: "Scan Studio", icon: "fa-expand" },
-  { id: "connect", label: "Connect OS", icon: "fa-network-wired" },
-  { id: "inspector", label: "Raw XML", icon: "fa-code" },
-];
 
 export function TopBar(props: TopBarProps) {
   const syncTime = formatTime(props.fetchedAt);
 
+  function renderTabButton(tab: WorkspaceTab, prominent = false) {
+    const meta = TAB_META[tab];
+    const active = props.activeTabs.includes(tab);
+    const badge =
+      tab === "overview" && props.alertCount > 0
+        ? String(props.alertCount)
+        : tab === "inspector" && props.snapshotCount > 0
+          ? String(props.snapshotCount)
+          : undefined;
+
+    const baseStyle = prominent
+      ? active
+        ? "bg-sky-500 text-slate-950 shadow-sm font-semibold"
+        : "text-sky-200 hover:bg-sky-500/20 font-semibold"
+      : active
+        ? "bg-slate-800 text-sky-300 border border-sky-500/40"
+        : "text-slate-400 hover:text-slate-100 hover:bg-slate-800/70 border border-transparent";
+
+    return (
+      <button
+        key={tab}
+        type="button"
+        onClick={(e) => props.onSelectTab(tab, props.multiTabMode || e.ctrlKey || e.metaKey)}
+        className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs transition ${baseStyle}`}
+      >
+        <i className={`fa-solid ${meta.icon} text-[11px]`} />
+        <span>{meta.label}</span>
+        {badge && (
+          <span
+            className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] ${
+              prominent && active ? "bg-slate-950/20 text-slate-950" : "bg-slate-950/80 text-sky-300"
+            }`}
+          >
+            {badge}
+          </span>
+        )}
+      </button>
+    );
+  }
+
   return (
-    <header className="mb-6 rounded-2xl border border-slate-800/90 bg-slate-900/75 backdrop-blur-md p-4 sm:p-5 shadow-xl">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3.5">
-          <div className="relative flex h-11 w-11 items-center justify-center rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400">
-            <i className="fa-solid fa-print text-lg" />
+    <header className="mb-4 rounded-2xl border border-slate-800/90 bg-slate-900/80 backdrop-blur-md px-4 py-3.5 sm:px-5 shadow-xl">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="relative flex h-10 w-10 items-center justify-center rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400">
+            <i className="fa-solid fa-print text-base" />
             <span
-              className={`absolute -right-1 -top-1 h-3 w-3 rounded-full ring-2 ring-slate-900 ${
-                props.isOnline ? "bg-emerald-400 shadow-[0_0_10px_#34d399]" : "bg-amber-400"
+              className={`absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full ring-2 ring-slate-900 ${
+                props.isOnline ? "bg-emerald-400 shadow-[0_0_8px_#34d399]" : "bg-amber-400"
               }`}
             />
           </div>
           <div>
             <div className="flex items-center gap-2 flex-wrap">
-              <h1 className="font-display text-lg sm:text-xl font-bold tracking-tight text-white">
+              <h1 className="font-display text-base sm:text-lg font-bold tracking-tight text-white">
                 {props.device.model}
               </h1>
               {props.device.sku && (
-                <span className="rounded-md bg-slate-800 px-2 py-0.5 font-mono text-xs text-sky-300 border border-slate-700">
+                <span className="rounded-md bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-sky-300 border border-slate-700">
                   SKU {props.device.sku}
                 </span>
               )}
             </div>
-            <p className="font-mono text-xs text-slate-400 mt-0.5">
+            <p className="font-mono text-[11px] text-slate-400">
               {props.printerUrl}
               {props.device.firmware !== "Unknown" ? ` · FW ${props.device.firmware}` : ""}
               {syncTime ? ` · Synced ${syncTime}` : ""}
@@ -61,8 +120,26 @@ export function TopBar(props: TopBarProps) {
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5">
-          <div className="flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-1.5 text-xs text-slate-400">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={props.onToggleMultiTab}
+            title="Pin up to 3 tabs side-by-side on wide screens (or Ctrl/Cmd+Click any tab)"
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+              props.multiTabMode || props.activeTabs.length > 1
+                ? "border-sky-500/50 bg-sky-500/15 text-sky-200"
+                : "border-slate-800 bg-slate-950/70 text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <i className="fa-solid fa-table-columns text-[11px]" />
+            <span>
+              {props.multiTabMode || props.activeTabs.length > 1
+                ? `Split (${props.activeTabs.length}/3)`
+                : "Split View"}
+            </span>
+          </button>
+
+          <div className="flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-950/70 px-2.5 py-1.5 text-xs text-slate-400">
             <i className="fa-regular fa-clock text-sky-400" />
             <select
               value={props.pollSec}
@@ -81,7 +158,7 @@ export function TopBar(props: TopBarProps) {
             type="button"
             onClick={props.onRefresh}
             disabled={props.loading}
-            className="inline-flex items-center gap-2 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 px-3.5 py-2 text-xs font-semibold text-slate-950 transition"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 px-3 py-1.5 text-xs font-semibold text-slate-950 transition"
           >
             <i className={`fa-solid fa-arrows-rotate ${props.loading ? "fa-spin" : ""}`} />
             <span>{props.loading ? "Syncing" : "Sync All"}</span>
@@ -89,37 +166,25 @@ export function TopBar(props: TopBarProps) {
         </div>
       </div>
 
-      <nav className="mt-4 flex flex-wrap gap-2 border-t border-slate-800/80 pt-3.5" aria-label="Primary">
-        {TABS.map((tab) => {
-          const active = props.activeTab === tab.id;
-          const badge =
-            tab.id === "overview" && props.alertCount > 0
-              ? String(props.alertCount)
-              : tab.id === "inspector" && props.snapshotCount > 0
-                ? String(props.snapshotCount)
-                : undefined;
+      <nav
+        className="mt-3 flex items-center gap-2 overflow-x-auto border-t border-slate-800/80 pt-3"
+        aria-label="Primary"
+      >
+        <div className="flex items-center gap-1 rounded-xl border border-sky-500/30 bg-sky-500/10 p-1 shrink-0">
+          {PRIMARY_TABS.map((tab) => renderTabButton(tab, true))}
+        </div>
 
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => props.onTabChange(tab.id)}
-              className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs sm:text-sm font-medium transition ${
-                active
-                  ? "bg-sky-500/15 text-sky-300 border border-sky-500/40 shadow-sm"
-                  : "text-slate-400 hover:text-slate-100 hover:bg-slate-800/70 border border-transparent"
-              }`}
-            >
-              <i className={`fa-solid ${tab.icon} text-xs`} />
-              <span>{tab.label}</span>
-              {badge && (
-                <span className="rounded-full bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-sky-300">
-                  {badge}
-                </span>
-              )}
-            </button>
-          );
-        })}
+        <span className="h-5 w-px bg-slate-800 shrink-0" />
+
+        <div className="flex items-center gap-1 shrink-0">
+          {CORE_TABS.map((tab) => renderTabButton(tab))}
+        </div>
+
+        <span className="h-5 w-px bg-slate-800 shrink-0 ml-auto" />
+
+        <div className="flex items-center gap-1 shrink-0">
+          {TOOL_TABS.map((tab) => renderTabButton(tab))}
+        </div>
       </nav>
     </header>
   );

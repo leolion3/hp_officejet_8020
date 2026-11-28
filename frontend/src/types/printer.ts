@@ -3,16 +3,58 @@ export interface DeviceInfo {
   sku: string;
   firmware: string;
   firmware_date: string;
+  firmware_download_id: string;
+  ledm_revision: string;
+  ledm_date: string;
   serial_number: string;
   product_number: string;
+  service_id: string;
+  derivative_number: string;
+  derivative_status: string;
+  woobe_series_id: string;
+  manufacturer_date: string;
   hostname: string;
   uuid: string;
   region: string;
+  region_id: string;
+  region_attempts_remaining: number | null;
+  language: string;
+  available_languages_count: number;
+  password_set: boolean;
+  oobe_phase: string;
+  device_timestamp: string;
   duplex_installed: boolean;
+  duplex_binding: string;
+  fax_installed: boolean;
+  display_type: string;
+  display_contrast: number | null;
+  control_panel_access: string;
+  power_save: string;
+  power_save_timeout: string;
+  auto_off_time: string;
+  deep_sleep_mode: string;
   quiet_mode_enabled: boolean;
+  quiet_schedule_enabled: boolean;
+  quiet_schedule_active: boolean;
+  quiet_start_time: string;
+  quiet_stop_time: string;
   quiet_schedule: string;
   memory_available_kb: number | null;
   memory_total_kb: number | null;
+  ram_capacity_kb: number | null;
+  rom_capacity_kb: number | null;
+}
+
+export interface SupplySystemInfo {
+  alignment_mode: string;
+  chip_info_mode: string;
+  slot_direction: string;
+  ik_code: string;
+  single_cartridge_mode: string;
+  store_usage_data: string;
+  anti_theft_mode: string;
+  subscription_level: number | null;
+  supported_models: Record<string, string[]>;
 }
 
 export interface ConsumableItem {
@@ -23,11 +65,28 @@ export interface ConsumableItem {
   measured_state: string;
   station: string;
   product_number: string;
+  serial_number: string;
+  unique_id: string;
+  family_name: string;
+  sub_brand: string;
+  manufacturer: string;
+  manufacture_date: string;
+  region_id: string;
+  level_style: string;
   capacity_ml: number | null;
   install_date: string;
   last_used_date: string;
   hp_drops: number | null;
   service_drops: number | null;
+  cumulative_count: number | null;
+  cumulative_used_ml: number | null;
+  status_bits: string;
+  post_ink_alerts: number | null;
+  prime_events: number | null;
+  prime_l0: number | null;
+  prime_l1: number | null;
+  prime_l2: number | null;
+  raw_data_hex: string;
   is_refilled: boolean;
   is_printhead: boolean;
 }
@@ -57,6 +116,7 @@ export interface UsageMetrics {
   jams: number | null;
   mispicks: number | null;
   total_ink_used_ml: number | null;
+  quiet_mode_impressions: number | null;
 }
 
 export interface ScanJobInfo {
@@ -66,6 +126,34 @@ export interface ScanJobInfo {
   reason: string;
   images_completed: number | null;
   age_seconds: number | null;
+}
+
+export interface IppJobInfo {
+  job_id: number;
+  name: string;
+  state: string;
+  user: string;
+  impressions_completed: number | null;
+}
+
+export interface LiveStatusData {
+  timestamp: string;
+  printer_state: string;
+  printer_reasons: string[];
+  accepting_jobs: boolean;
+  queued_job_count: number;
+  active_print_jobs: IppJobInfo[];
+  status_categories: string[];
+  scanner_state: string;
+  adf_state: string;
+  active_scan_jobs: ScanJobInfo[];
+}
+
+export interface QuietModePayload {
+  enabled: boolean;
+  schedule_enabled: boolean;
+  start_time: string;
+  stop_time: string;
 }
 
 export interface ScanSourceCaps {
@@ -105,6 +193,7 @@ export interface DashboardData {
   printer_url: string;
   fetched_at: string;
   device: DeviceInfo;
+  supply_system: SupplySystemInfo;
   status: PrinterStatus;
   consumables: ConsumableItem[];
   usage: UsageMetrics;

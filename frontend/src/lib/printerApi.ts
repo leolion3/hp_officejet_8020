@@ -1,13 +1,21 @@
 import type {
   DashboardData,
+  DeviceInfo,
+  LiveStatusData,
   PrintJobOptions,
   PrintJobResult,
+  QuietModePayload,
   RawEndpointResult,
   ScanJobOptions,
 } from "@/types/printer";
 
 export interface PrinterApiClient {
   getDashboard(): Promise<DashboardData>;
+  updateQuietMode(payload: QuietModePayload): Promise<DeviceInfo>;
+  subscribeLiveStatus(
+    onData: (status: LiveStatusData) => void,
+    onStateChange: (connected: boolean) => void
+  ): () => void;
   runScan(options: ScanJobOptions): Promise<{ blob: Blob; filename: string; contentType: string }>;
   submitPrint(file: File, options: PrintJobOptions): Promise<PrintJobResult>;
   inspectRaw(path: string): Promise<RawEndpointResult>;
@@ -16,19 +24,38 @@ export interface PrinterApiClient {
 export class HttpPrinterApiClient implements PrinterApiClient {
   constructor(private readonly apiPrefix: string = "/api") {}
 
-  /**
-   * Fetch live printer telemetry from /api/dashboard.
-   * Hoare Triple: {P}: Backend reachable -> C: GET /api/dashboard -> {Q}: Returns DashboardData.
-   */
   async getDashboard(): Promise<DashboardData> {
     const response = await fetch(`${this.apiPrefix}/dashboard`, { cache: "no-store" });
     return this.parseJsonOrThrow<DashboardData>(response);
   }
 
-  /**
-   * Trigger a Platen or ADF eSCL scan and return the binary Blob, filename, and MIME type.
-   * Hoare Triple: {P}: Valid ScanJobOptions -> C: POST /api/scan -> {Q}: Returns Blob + metadata.
-   */
+  async updateQuietMode(payload: QuietModePayload): Promise<DeviceInfo> {
+    const response = await fetch(`${this.apiPrefix}/settings/quiet-mode`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    return this.parseJsonOrThrow<DeviceInfo>(response);
+  }
+
+  subscribeLiveStatus(
+    onData: (status: LiveStatusData) => void,
+    onStateChange: (connected: boolean) => void
+  ): () => void {
+    const source = new EventSource(`${this.apiPrefix}/status/stream`);
+    source.onopen = () => onStateChange(true);
+    source.onerror = () => onStateChange(false);
+    source.onmessage = (event) => {
+      try {
+        onData(JSON.parse(event.data) as LiveStatusData);
+        onStateChange(true);
+      } catch {
+        // Ignore malformed SSE heartbeats
+      }
+    };
+    return () => source.close();
+  }
+
   async runScan(
     options: ScanJobOptions
   ): Promise<{ blob: Blob; filename: string; contentType: string }> {
@@ -42,20 +69,14 @@ export class HttpPrinterApiClient implements PrinterApiClient {
     return { blob: await response.blob(), filename: `scan.${ext}`, contentType };
   }
 
-  /**
-   * Submit a document and IPP 2.0 formatting options to /api/print.
-   * Hoare Triple: {P}: Non-empty File and valid PrintJobOptions -> C: POST /api/print -> {Q}: Returns PrintJobResult.
-   */
   async submitPrint(file: File, options: PrintJobOptions): Promise<PrintJobResult> {
-    const form = this.buildPrintForm(file, options);
-    const response = await fetch(`${this.apiPrefix}/print`, { method: "POST", body: form });
+    const response = await fetch(`${this.apiPrefix}/print`, {
+      method: "POST",
+      body: this.buildPrintForm(file, options),
+    });
     return this.parseJsonOrThrow<PrintJobResult>(response);
   }
 
-  /**
-   * Fetch raw XML/text from any local printer path via /api/raw.
-   * Hoare Triple: {P}: Relative path starting with '/' -> C: GET /api/raw -> {Q}: Returns RawEndpointResult.
-   */
   async inspectRaw(path: string): Promise<RawEndpointResult> {
     const encoded = encodeURIComponent(path.trim());
     const response = await fetch(`${this.apiPrefix}/raw?path=${encoded}`, { cache: "no-store" });
@@ -104,8 +125,7 @@ export class HttpPrinterApiClient implements PrinterApiClient {
 
   private async assertOk(response: Response): Promise<void> {
     if (response.ok) return;
-    const detail = await this.extractDetail(response);
-    throw new Error(detail);
+    throw new Error(await this.extractDetail(response));
   }
 
   private async extractDetail(response: Response): Promise<string> {

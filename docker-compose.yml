@@ -9,7 +9,7 @@ services:
       - path: .env
         required: false
     environment:
-      PRINTER_HOST: "${PRINTER_HOST:-192.168.4.217}"
+      PRINTER_HOST: "${PRINTER_HOST}"
       PRINTER_SCHEME: "${PRINTER_SCHEME:-https}"
       PRINTER_PORT: "${PRINTER_PORT:-443}"
       PRINTER_ESCL_PORT: "${PRINTER_ESCL_PORT:-443}"

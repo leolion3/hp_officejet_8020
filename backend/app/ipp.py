@@ -1,18 +1,23 @@
-"""RFC 8010/8011 IPP 2.0 binary frame builder, decoder, and proxy URI rewriter."""
+"""RFC 8010/8011 IPP 2.0 frame builders, state/job decoders, and proxy URI rewriter."""
 
 from __future__ import annotations
 
 import struct
+from typing import Any
 
-from app.schemas import PrintJobOptions
+from app.schemas import IppJobInfo, PrintJobOptions
 
 _IPP_VERSION_20 = b"\x02\x00"
 _IPP_OP_PRINT_JOB = b"\x00\x02"
+_IPP_OP_GET_JOBS = b"\x00\x0A"
+_IPP_OP_GET_PRINTER_ATTRS = b"\x00\x0B"
 _IPP_REQ_ID = b"\x00\x00\x00\x01"
 _TAG_OPERATION = 0x01
 _TAG_JOB = 0x02
 _TAG_END = 0x03
+_TAG_PRINTER = 0x04
 _TAG_INTEGER = 0x21
+_TAG_BOOLEAN = 0x22
 _TAG_ENUM = 0x23
 _TAG_BEG_COLLECTION = 0x34
 _TAG_END_COLLECTION = 0x37
@@ -56,13 +61,20 @@ _IPP_STATUS_NAMES: dict[int, str] = {
     0x0507: "server-error-busy",
 }
 
+_PRINTER_STATES = {3: "Idle", 4: "Printing", 5: "Stopped"}
+_JOB_STATES = {
+    3: "Pending",
+    4: "Held",
+    5: "Printing",
+    6: "Stopped",
+    7: "Canceled",
+    8: "Aborted",
+    9: "Completed",
+}
+
 
 def build_ipp_print_job(
-    printer_uri: str,
-    job_name: str,
-    mime_type: str,
-    payload: bytes,
-    options: PrintJobOptions,
+    printer_uri: str, job_name: str, mime_type: str, payload: bytes, options: PrintJobOptions
 ) -> bytes:
     """Build an IPP 2.0 Print-Job frame with full media-col and job formatting attributes.
 
@@ -87,6 +99,54 @@ def build_ipp_print_job(
     )
 
 
+def build_ipp_get_printer_state(printer_uri: str) -> bytes:
+    """Build an IPP 2.0 Get-Printer-Attributes frame for live engine status.
+
+    Hoare Triple:
+        {P}: printer_uri is a non-empty HTTP/IPP URI.
+        C:   Encode operation 0x000B requesting state, reasons, accepting-jobs, and queue count.
+        {Q}: Returns binary IPP frame ready for POST /ipp/print.
+    """
+    ipp_uri = _normalize_ipp_scheme(printer_uri)
+    attrs = b"".join(
+        [
+            _encode_str(_TAG_CHARSET, "attributes-charset", "utf-8"),
+            _encode_str(_TAG_LANG, "attributes-natural-language", "en"),
+            _encode_str(_TAG_URI, "printer-uri", ipp_uri),
+            _encode_str(_TAG_KEYWORD, "requested-attributes", "printer-state"),
+            _encode_str(_TAG_KEYWORD, "", "printer-state-reasons"),
+            _encode_str(_TAG_KEYWORD, "", "printer-is-accepting-jobs"),
+            _encode_str(_TAG_KEYWORD, "", "queued-job-count"),
+        ]
+    )
+    return _IPP_VERSION_20 + _IPP_OP_GET_PRINTER_ATTRS + _IPP_REQ_ID + bytes([_TAG_OPERATION]) + attrs + bytes([_TAG_END])
+
+
+def build_ipp_get_jobs(printer_uri: str) -> bytes:
+    """Build an IPP 2.0 Get-Jobs frame requesting active (not-completed) print jobs.
+
+    Hoare Triple:
+        {P}: printer_uri is a non-empty HTTP/IPP URI.
+        C:   Encode operation 0x000A with which-jobs='not-completed'.
+        {Q}: Returns binary IPP frame ready for POST /ipp/print.
+    """
+    ipp_uri = _normalize_ipp_scheme(printer_uri)
+    attrs = b"".join(
+        [
+            _encode_str(_TAG_CHARSET, "attributes-charset", "utf-8"),
+            _encode_str(_TAG_LANG, "attributes-natural-language", "en"),
+            _encode_str(_TAG_URI, "printer-uri", ipp_uri),
+            _encode_str(_TAG_KEYWORD, "which-jobs", "not-completed"),
+            _encode_str(_TAG_KEYWORD, "requested-attributes", "job-id"),
+            _encode_str(_TAG_KEYWORD, "", "job-name"),
+            _encode_str(_TAG_KEYWORD, "", "job-state"),
+            _encode_str(_TAG_KEYWORD, "", "job-originating-user-name"),
+            _encode_str(_TAG_KEYWORD, "", "job-impressions-completed"),
+        ]
+    )
+    return _IPP_VERSION_20 + _IPP_OP_GET_JOBS + _IPP_REQ_ID + bytes([_TAG_OPERATION]) + attrs + bytes([_TAG_END])
+
+
 def parse_ipp_status(response_bytes: bytes) -> tuple[int, str]:
     """Extract 16-bit IPP status code and human-readable RFC 8011 name.
 
@@ -99,6 +159,39 @@ def parse_ipp_status(response_bytes: bytes) -> tuple[int, str]:
         return 0x0500, _IPP_STATUS_NAMES[0x0500]
     code = struct.unpack(">H", response_bytes[2:4])[0]
     return code, _IPP_STATUS_NAMES.get(code, f"ipp-status-0x{code:04x}")
+
+
+def parse_ipp_printer_state(response_bytes: bytes) -> dict[str, Any]:
+    """Decode printer-state, reasons, accepting-jobs, and queued count from Get-Printer-Attributes.
+
+    Hoare Triple:
+        {P}: response_bytes is raw IPP response payload.
+        C:   Parse group 0x04 attributes and map printer-state enum.
+        {Q}: Returns dict with state, reasons, accepting_jobs, and queued_job_count.
+    """
+    groups = _decode_ipp_groups(response_bytes, _TAG_PRINTER)
+    attrs = groups[0] if groups else {}
+    state_code = _first_val(attrs, "printer-state")
+    reasons = [str(r) for r in attrs.get("printer-state-reasons", []) if str(r) != "none"]
+    accepting = _first_val(attrs, "printer-is-accepting-jobs")
+    queued = _first_val(attrs, "queued-job-count")
+    return {
+        "state": _PRINTER_STATES.get(state_code, "Unknown") if isinstance(state_code, int) else "Unknown",
+        "reasons": reasons,
+        "accepting_jobs": bool(accepting) if isinstance(accepting, bool) else True,
+        "queued_job_count": queued if isinstance(queued, int) else 0,
+    }
+
+
+def parse_ipp_jobs(response_bytes: bytes) -> list[IppJobInfo]:
+    """Decode active IPP job attribute groups from a Get-Jobs response.
+
+    Hoare Triple:
+        {P}: response_bytes is raw IPP response payload.
+        C:   Parse all group 0x02 blocks into IppJobInfo objects.
+        {Q}: Returns list of active IppJobInfo items (empty if queue is idle).
+    """
+    return [_project_ipp_job(group) for group in _decode_ipp_groups(response_bytes, _TAG_JOB)]
 
 
 def rewrite_ipp_printer_uri(frame: bytes, target_uri: str) -> bytes:
@@ -115,10 +208,87 @@ def rewrite_ipp_printer_uri(frame: bytes, target_uri: str) -> bytes:
     return _scan_and_replace_uri(frame, new_uri)
 
 
+def _decode_ipp_groups(frame: bytes, target_group: int) -> list[dict[str, list[Any]]]:
+    if len(frame) < 9:
+        return []
+    groups: list[dict[str, list[Any]]] = []
+    pos, current, last_name = 8, None, ""
+    # Loop invariant: groups holds all completed target_group dicts parsed before byte offset pos.
+    while pos < len(frame):
+        tag = frame[pos]
+        if tag == _TAG_END:
+            break
+        if tag <= 0x0F:
+            current, last_name, pos = _switch_group(groups, tag, target_group, pos)
+            continue
+        last_name, pos = _read_attribute_into(frame, pos, tag, current, last_name)
+    return groups
+
+
+def _switch_group(
+    groups: list[dict[str, list[Any]]], tag: int, target_group: int, pos: int
+) -> tuple[dict[str, list[Any]] | None, str, int]:
+    if tag != target_group:
+        return None, "", pos + 1
+    bucket: dict[str, list[Any]] = {}
+    groups.append(bucket)
+    return bucket, "", pos + 1
+
+
+def _read_attribute_into(
+    frame: bytes, pos: int, tag: int, bucket: dict[str, list[Any]] | None, last_name: str
+) -> tuple[str, int]:
+    if pos + 5 > len(frame):
+        return last_name, len(frame)
+    name_len = struct.unpack(">H", frame[pos + 1 : pos + 3])[0]
+    val_len_pos = pos + 3 + name_len
+    if val_len_pos + 2 > len(frame):
+        return last_name, len(frame)
+    val_len = struct.unpack(">H", frame[val_len_pos : val_len_pos + 2])[0]
+    val_end = val_len_pos + 2 + val_len
+    if val_end > len(frame):
+        return last_name, len(frame)
+    name = frame[pos + 3 : val_len_pos].decode("utf-8", errors="ignore") or last_name
+    raw_val = frame[val_len_pos + 2 : val_end]
+    _store_decoded(bucket, name, tag, raw_val)
+    return name, val_end
+
+
+def _store_decoded(bucket: dict[str, list[Any]] | None, name: str, tag: int, raw: bytes) -> None:
+    if bucket is None or not name:
+        return
+    bucket.setdefault(name, []).append(_decode_value(tag, raw))
+
+
+def _decode_value(tag: int, raw: bytes) -> Any:
+    if tag in (_TAG_INTEGER, _TAG_ENUM) and len(raw) == 4:
+        return struct.unpack(">i", raw)[0]
+    if tag == _TAG_BOOLEAN and len(raw) == 1:
+        return raw[0] != 0
+    return raw.decode("utf-8", errors="ignore")
+
+
+def _project_ipp_job(group: dict[str, list[Any]]) -> IppJobInfo:
+    job_id = _first_val(group, "job-id")
+    state_code = _first_val(group, "job-state")
+    impressions = _first_val(group, "job-impressions-completed")
+    return IppJobInfo(
+        job_id=job_id if isinstance(job_id, int) else 0,
+        name=str(_first_val(group, "job-name") or "Untitled"),
+        state=_JOB_STATES.get(state_code, "Unknown") if isinstance(state_code, int) else "Unknown",
+        user=str(_first_val(group, "job-originating-user-name") or ""),
+        impressions_completed=impressions if isinstance(impressions, int) else None,
+    )
+
+
+def _first_val(group: dict[str, list[Any]], key: str) -> Any:
+    values = group.get(key)
+    return values[0] if values else None
+
+
 def _scan_and_replace_uri(frame: bytes, new_uri: bytes) -> bytes:
     # Loop invariant: pos points to the next tag byte within operation group 0x01.
-    pos = 9
-    length = len(frame)
+    pos, length = 9, len(frame)
     while pos < length:
         tag = frame[pos]
         if tag <= 0x0F:
@@ -147,8 +317,7 @@ def _inspect_attribute(
         return None, len(frame)
     name = frame[pos + 3 : val_len_pos]
     if tag == _TAG_URI and name == b"printer-uri":
-        rebuilt = frame[:val_len_pos] + struct.pack(">H", len(new_uri)) + new_uri + frame[val_end:]
-        return rebuilt, val_end
+        return frame[:val_len_pos] + struct.pack(">H", len(new_uri)) + new_uri + frame[val_end:], val_end
     return None, val_end
 
 
@@ -166,16 +335,17 @@ def _build_operation_group(ipp_uri: str, job_name: str, mime_type: str) -> bytes
 
 
 def _build_job_group(options: PrintJobOptions) -> bytes:
-    attrs = [
-        _encode_int(_TAG_INTEGER, "copies", options.copies),
-        _encode_str(_TAG_KEYWORD, "sides", options.sides),
-        _encode_str(_TAG_KEYWORD, "print-color-mode", options.color_mode),
-        _encode_int(_TAG_ENUM, "print-quality", options.quality),
-        _encode_int(_TAG_ENUM, "orientation-requested", options.orientation),
-        _encode_str(_TAG_KEYWORD, "print-scaling", options.scaling),
-        _encode_media_col(options.media_size, options.media_type),
-    ]
-    return b"".join(attrs)
+    return b"".join(
+        [
+            _encode_int(_TAG_INTEGER, "copies", options.copies),
+            _encode_str(_TAG_KEYWORD, "sides", options.sides),
+            _encode_str(_TAG_KEYWORD, "print-color-mode", options.color_mode),
+            _encode_int(_TAG_ENUM, "print-quality", options.quality),
+            _encode_int(_TAG_ENUM, "orientation-requested", options.orientation),
+            _encode_str(_TAG_KEYWORD, "print-scaling", options.scaling),
+            _encode_media_col(options.media_size, options.media_type),
+        ]
+    )
 
 
 def _encode_media_col(media_size: str, media_type: str) -> bytes:
@@ -215,9 +385,4 @@ def _encode_int(tag: int, name: str, value: int) -> bytes:
 
 def _encode_raw(tag: int, name: str, value: bytes) -> bytes:
     name_bytes = name.encode("utf-8")
-    return (
-        struct.pack(">BH", tag, len(name_bytes))
-        + name_bytes
-        + struct.pack(">H", len(value))
-        + value
-    )
+    return struct.pack(">BH", tag, len(name_bytes)) + name_bytes + struct.pack(">H", len(value)) + value

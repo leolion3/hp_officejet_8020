@@ -1,0 +1,65 @@
+site_name: HP OfficeJet Pro 8020
+site_url: https://leolion3.github.io/hp_officejet_8020/
+site_description: Self-hosted local web UI and IPP/eSCL network proxy for the HP OfficeJet Pro 8020 series.
+repo_url: https://github.com/leolion3/hp_officejet_8020
+repo_name: hp_officejet_8020
+copyright: 'Built by <a href="https://leonardhaddad.com" target="_blank" rel="noopener">Leonard Haddad</a> — <a href="https://leonardhaddad.com" target="_blank" rel="noopener">More Projects</a>'
+
+plugins:
+  - search
+
+theme:
+  name: material
+  icon:
+    logo: material/printer-pos
+    repo: fontawesome/brands/github
+  palette:
+    scheme: slate
+    primary: custom
+    accent: light blue
+  font:
+    text: Inter
+    code: JetBrains Mono
+  features:
+    - content.code.copy
+    - navigation.instant
+    - navigation.top
+    - toc.integrate
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/leolion3/hp_officejet_8020
+      name: GitHub Repository
+    - icon: fontawesome/solid/globe
+      link: https://leonardhaddad.com
+      name: More Projects by Leonard Haddad
+
+extra_css:
+  - stylesheets/extra.css
+
+extra_javascript:
+  - javascripts/lightbox.js
+
+markdown_extensions:
+  - admonition
+  - pymdownx.details
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.keys
+  - attr_list
+  - md_in_html
+
+nav:
+  - Overview: index.md
+  - Installation: getting-started/installation.md
+  - Configuration: getting-started/configuration.md
+  - Web Interface: guides/web-ui.md
+  - OS Setup (IPP & eSCL): guides/os-setup.md
+  - Architecture: reference/architecture.md
+  

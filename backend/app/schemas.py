@@ -6,26 +6,70 @@ from pydantic import BaseModel, Field
 
 
 class DeviceInfo(BaseModel):
-    """Hardware identity and system telemetry parsed from ProductConfigDyn XML."""
+    """Complete software, firmware, hardware, power, and memory telemetry."""
 
     model: str = "Unknown Printer"
     sku: str = ""
     firmware: str = "Unknown"
     firmware_date: str = ""
+    firmware_download_id: str = ""
+    ledm_revision: str = ""
+    ledm_date: str = ""
     serial_number: str = ""
     product_number: str = ""
+    service_id: str = ""
+    derivative_number: str = ""
+    derivative_status: str = ""
+    woobe_series_id: str = ""
+    manufacturer_date: str = ""
     hostname: str = ""
     uuid: str = ""
     region: str = ""
+    region_id: str = ""
+    region_attempts_remaining: int | None = None
+    language: str = ""
+    available_languages_count: int = 0
+    password_set: bool = False
+    oobe_phase: str = ""
+    device_timestamp: str = ""
     duplex_installed: bool = False
+    duplex_binding: str = ""
+    fax_installed: bool = False
+    display_type: str = ""
+    display_contrast: int | None = None
+    control_panel_access: str = ""
+    power_save: str = ""
+    power_save_timeout: str = ""
+    auto_off_time: str = ""
+    deep_sleep_mode: str = ""
     quiet_mode_enabled: bool = False
+    quiet_schedule_enabled: bool = False
+    quiet_schedule_active: bool = False
+    quiet_start_time: str = "22:00"
+    quiet_stop_time: str = "08:00"
     quiet_schedule: str = ""
     memory_available_kb: int | None = None
     memory_total_kb: int | None = None
+    ram_capacity_kb: int | None = None
+    rom_capacity_kb: int | None = None
+
+
+class SupplySystemInfo(BaseModel):
+    """Global supply configuration from ProductConsumableInfo."""
+
+    alignment_mode: str = ""
+    chip_info_mode: str = ""
+    slot_direction: str = ""
+    ik_code: str = ""
+    single_cartridge_mode: str = ""
+    store_usage_data: str = ""
+    anti_theft_mode: str = ""
+    subscription_level: int | None = None
+    supported_models: dict[str, list[str]] = Field(default_factory=dict)
 
 
 class ConsumableItem(BaseModel):
-    """Normalized ink cartridge or printhead telemetry merged from LEDM XMLs."""
+    """Extended ink cartridge or printhead telemetry merged from LEDM XMLs."""
 
     label: str
     level: int | None = None
@@ -34,11 +78,28 @@ class ConsumableItem(BaseModel):
     measured_state: str = ""
     station: str = ""
     product_number: str = ""
+    serial_number: str = ""
+    unique_id: str = ""
+    family_name: str = ""
+    sub_brand: str = ""
+    manufacturer: str = ""
+    manufacture_date: str = ""
+    region_id: str = ""
+    level_style: str = ""
     capacity_ml: float | None = None
     install_date: str = ""
     last_used_date: str = ""
     hp_drops: int | None = None
     service_drops: int | None = None
+    cumulative_count: int | None = None
+    cumulative_used_ml: float | None = None
+    status_bits: str = ""
+    post_ink_alerts: int | None = None
+    prime_events: int | None = None
+    prime_l0: int | None = None
+    prime_l1: int | None = None
+    prime_l2: int | None = None
+    raw_data_hex: str = ""
     is_refilled: bool = False
     is_printhead: bool = False
 
@@ -74,10 +135,11 @@ class UsageMetrics(BaseModel):
     jams: int | None = None
     mispicks: int | None = None
     total_ink_used_ml: float | None = None
+    quiet_mode_impressions: int | None = None
 
 
 class ScanJobInfo(BaseModel):
-    """Recent eSCL scan job entry from ScannerStatus XML."""
+    """Recent or active eSCL scan job entry from ScannerStatus XML."""
 
     job_uuid: str
     job_uri: str = ""
@@ -85,6 +147,40 @@ class ScanJobInfo(BaseModel):
     reason: str = ""
     images_completed: int | None = None
     age_seconds: int | None = None
+
+
+class IppJobInfo(BaseModel):
+    """Active IPP print queue entry returned by Get-Jobs."""
+
+    job_id: int
+    name: str = "Untitled"
+    state: str = "Unknown"
+    user: str = ""
+    impressions_completed: int | None = None
+
+
+class LiveStatusResponse(BaseModel):
+    """Synchronous real-time print and scan engine snapshot."""
+
+    timestamp: str
+    printer_state: str = "Unknown"
+    printer_reasons: list[str] = Field(default_factory=list)
+    accepting_jobs: bool = True
+    queued_job_count: int = 0
+    active_print_jobs: list[IppJobInfo] = Field(default_factory=list)
+    status_categories: list[str] = Field(default_factory=list)
+    scanner_state: str = "Unknown"
+    adf_state: str = "Unknown"
+    active_scan_jobs: list[ScanJobInfo] = Field(default_factory=list)
+
+
+class QuietModeUpdateRequest(BaseModel):
+    """Payload for toggling HP Quiet Print Mode and optional schedule."""
+
+    enabled: bool
+    schedule_enabled: bool = False
+    start_time: str = Field(default="22:00", pattern=r"^\d{2}:\d{2}$")
+    stop_time: str = Field(default="08:00", pattern=r"^\d{2}:\d{2}$")
 
 
 class ScanSourceCaps(BaseModel):
@@ -168,6 +264,7 @@ class DashboardResponse(BaseModel):
     printer_url: str
     fetched_at: str
     device: DeviceInfo
+    supply_system: SupplySystemInfo
     status: PrinterStatus
     consumables: list[ConsumableItem]
     usage: UsageMetrics
