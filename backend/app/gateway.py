@@ -1,0 +1,326 @@
+"""Async, stateless, throttled gateway and OS-native IPP/eSCL proxy for HP printers."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import datetime, timezone
+from typing import Protocol
+from urllib.parse import urljoin, urlparse
+
+import httpx
+
+from app.config import PrinterSettings
+from app.exceptions import PrinterGatewayError, PrinterValidationError
+from app.ipp import build_ipp_print_job, parse_ipp_status, rewrite_ipp_printer_uri
+from app.media import prepare_print_document, process_scan_pages
+from app.protocols import (
+    build_escl_scan_xml,
+    parse_consumables,
+    parse_device_info,
+    parse_scanner_capabilities,
+    parse_scanner_state,
+    parse_status,
+    parse_usage,
+)
+from app.schemas import (
+    DashboardResponse,
+    PrintJobOptions,
+    PrintJobResponse,
+    RawEndpointResponse,
+    ScanJobOptions,
+)
+
+logger = logging.getLogger(__name__)
+
+_ALLOWED_SOURCES = frozenset({"Platen", "Feeder"})
+_ALLOWED_COLORS = frozenset({"RGB24", "Grayscale8", "BlackAndWhite1"})
+_ALLOWED_FORMATS = frozenset({"application/pdf", "image/jpeg"})
+_ALLOWED_INTENTS = frozenset({"Document", "Photo", "Preview", "TextAndGraphic"})
+_ALLOWED_CONTENT_TYPES = frozenset({"Photo", "Text", "TextAndPhoto"})
+_MAX_ADF_PAGES = 50
+
+
+class PrinterGateway(Protocol):
+    """Public module boundary consumed by the HTTP API layer."""
+
+    async def fetch_dashboard(self) -> DashboardResponse: ...
+
+    async def execute_scan(self, options: ScanJobOptions) -> tuple[bytes, str, str]: ...
+
+    async def submit_print_job(
+        self, filename: str, mime_type: str, payload: bytes, options: PrintJobOptions
+    ) -> PrintJobResponse: ...
+
+    async def proxy_ipp_request(self, raw_ipp_body: bytes) -> tuple[int, bytes, str]: ...
+
+    async def proxy_escl_request(
+        self, method: str, subpath: str, body: bytes | None, content_type: str | None
+    ) -> tuple[int, bytes, dict[str, str]]: ...
+
+    async def fetch_raw_endpoint(self, path: str) -> RawEndpointResponse: ...
+
+    async def fetch_printer_icon(self) -> tuple[bytes, str]: ...
+
+    async def check_connectivity(self) -> bool: ...
+
+
+class HpPrinterGateway:
+    """Stateless async client with connection pooling and concurrency throttling."""
+
+    def __init__(
+        self,
+        settings: PrinterSettings,
+        client: httpx.AsyncClient,
+        throttle: asyncio.Semaphore,
+    ) -> None:
+        self._settings = settings
+        self._client = client
+        self._throttle = throttle
+
+    async def fetch_dashboard(self) -> DashboardResponse:
+        """Auto-fetch all 6 LEDM and eSCL XML resources concurrently.
+
+        Hoare Triple:
+            {P}: Gateway configured with valid local printer URLs.
+            C:   Issue throttled parallel GETs and merge telemetry across XMLs.
+            {Q}: Returns complete DashboardResponse with raw snapshots and any errors.
+        """
+        targets = self._dashboard_targets()
+        results = await asyncio.gather(
+            *(self._fetch_optional_text(base, path) for base, path in targets)
+        )
+        return self._assemble_dashboard(targets, results)
+
+    async def execute_scan(self, options: ScanJobOptions) -> tuple[bytes, str, str]:
+        """Execute a Platen or multi-page ADF eSCL scan with optional edge-detection crop.
+
+        Hoare Triple:
+            {P}: options satisfy hardware source/resolution bounds.
+            C:   Create eSCL job, drain NextDocument pages, run edge-crop/assembly off-thread.
+            {Q}: Returns (output_bytes, content_type, extension).
+        """
+        self._validate_scan_options(options)
+        wire_format = "image/jpeg" if options.edge_detection else options.doc_format
+        xml_body = build_escl_scan_xml(options, wire_format)
+        job_url = await self._create_escl_job(xml_body)
+        pages = await self._collect_scan_pages(job_url, options.source == "Feeder" and options.multi_page)
+        return await asyncio.to_thread(
+            process_scan_pages, pages, options.doc_format, options.edge_detection
+        )
+
+    async def submit_print_job(
+        self, filename: str, mime_type: str, payload: bytes, options: PrintJobOptions
+    ) -> PrintJobResponse:
+        """Normalize document format, apply PDF page range, and transmit via IPP 2.0.
+
+        Hoare Triple:
+            {P}: payload is non-empty and within upload byte limit.
+            C:   Normalize to PDF/JPEG off-thread, build IPP 2.0 frame, POST to printer IPP URI.
+            {Q}: Returns PrintJobResponse with acceptance status and decoded IPP status name.
+        """
+        self._validate_print_payload(payload)
+        norm_bytes, norm_mime = await asyncio.to_thread(
+            prepare_print_document, filename, mime_type, payload, options.page_range
+        )
+        frame = build_ipp_print_job(self._settings.ipp_url, filename, norm_mime, norm_bytes, options)
+        response = await self._send_request(
+            "POST", self._settings.ipp_url, frame, "application/ipp", self._settings.print_timeout_sec
+        )
+        code, status_name = parse_ipp_status(response.content)
+        return PrintJobResponse(
+            accepted=code <= 0x0002,
+            ipp_status_hex=f"0x{code:04x}",
+            ipp_status_name=status_name,
+            normalized_format=norm_mime,
+            bytes_sent=len(norm_bytes),
+        )
+
+    async def proxy_ipp_request(self, raw_ipp_body: bytes) -> tuple[int, bytes, str]:
+        """Forward an OS-native binary IPP request to the physical printer with URI rewriting.
+
+        Hoare Triple:
+            {P}: raw_ipp_body is raw application/ipp payload from macOS/Windows/Linux/iOS/Android.
+            C:   Rewrite printer-uri attribute to physical printer and POST to :631/ipp/print.
+            {Q}: Returns (http_status, raw_ipp_response_bytes, content_type).
+        """
+        rewritten = rewrite_ipp_printer_uri(raw_ipp_body, self._settings.ipp_url)
+        response = await self._send_request(
+            "POST", self._settings.ipp_url, rewritten, "application/ipp", self._settings.print_timeout_sec
+        )
+        return response.status_code, response.content, response.headers.get("content-type", "application/ipp")
+
+    async def proxy_escl_request(
+        self, method: str, subpath: str, body: bytes | None, content_type: str | None
+    ) -> tuple[int, bytes, dict[str, str]]:
+        """Forward an OS-native eSCL/AirScan request directly to the physical scanner.
+
+        Hoare Triple:
+            {P}: method in {'GET', 'POST', 'DELETE'}; subpath has no traversal tokens.
+            C:   Proxy request to printer's /eSCL/{subpath} and normalize Location header.
+            {Q}: Returns (status_code, response_bytes, filtered_headers).
+        """
+        clean_sub = self._sanitize_path(f"/eSCL/{subpath.lstrip('/')}")
+        url = f"{self._settings.escl_base_url}{clean_sub}"
+        response = await self._send_request(
+            method, url, body or None, content_type, self._settings.scan_timeout_sec
+        )
+        return response.status_code, response.content, self._extract_escl_headers(response)
+
+    async def fetch_raw_endpoint(self, path: str) -> RawEndpointResponse:
+        """Fetch raw response from any local printer path for diagnostics/reversing."""
+        clean_path = self._sanitize_path(path)
+        url = f"{self._settings.base_url}{clean_path}"
+        response = await self._send_request("GET", url, None, None, self._settings.default_timeout_sec)
+        return RawEndpointResponse(
+            path=clean_path,
+            status_code=response.status_code,
+            content_type=response.headers.get("content-type", "text/plain"),
+            body=response.text,
+        )
+
+    async def fetch_printer_icon(self) -> tuple[bytes, str]:
+        """Fetch the printer's embedded PNG icon advertised in eSCL IconURI."""
+        url = f"{self._settings.base_url}/images/printer.png"
+        response = await self._send_request("GET", url, None, None, self._settings.default_timeout_sec)
+        if response.status_code != 200 or not response.content:
+            raise PrinterGatewayError(f"Printer icon unavailable (HTTP {response.status_code}).")
+        return response.content, response.headers.get("content-type", "image/png")
+
+    async def check_connectivity(self) -> bool:
+        """Verify basic HTTP/HTTPS reachability to the configured printer host."""
+        try:
+            response = await self._send_request("GET", self._settings.base_url, None, None, 3.0)
+            return response.status_code < 500
+        except PrinterGatewayError:
+            return False
+
+    def _dashboard_targets(self) -> tuple[tuple[str, str], ...]:
+        base = self._settings.base_url
+        escl = self._settings.escl_base_url
+        return (
+            (base, "/DevMgmt/ProductConfigDyn.xml"),
+            (base, "/DevMgmt/ProductStatusDyn.xml"),
+            (base, "/DevMgmt/ConsumableConfigDyn.xml"),
+            (base, "/DevMgmt/ProductUsageDyn.xml"),
+            (escl, "/eSCL/ScannerStatus"),
+            (escl, "/eSCL/ScannerCapabilities"),
+        )
+
+    def _assemble_dashboard(
+        self,
+        targets: tuple[tuple[str, str], ...],
+        results: list[tuple[str, str | None]],
+    ) -> DashboardResponse:
+        bodies = {path: body for (_, path), (body, _) in zip(targets, results)}
+        snapshots = {path: body for path, body in bodies.items() if body}
+        errors = [err for _, err in results if err is not None]
+        usage_xml = bodies["/DevMgmt/ProductUsageDyn.xml"]
+        return DashboardResponse(
+            printer_url=self._settings.base_url,
+            fetched_at=datetime.now(timezone.utc).isoformat(),
+            device=parse_device_info(bodies["/DevMgmt/ProductConfigDyn.xml"]),
+            status=parse_status(bodies["/DevMgmt/ProductStatusDyn.xml"]),
+            consumables=parse_consumables(bodies["/DevMgmt/ConsumableConfigDyn.xml"], usage_xml),
+            usage=parse_usage(usage_xml),
+            scanner=parse_scanner_state(bodies["/eSCL/ScannerStatus"]),
+            capabilities=parse_scanner_capabilities(bodies["/eSCL/ScannerCapabilities"]),
+            raw_snapshots=snapshots,
+            errors=errors,
+        )
+
+    async def _create_escl_job(self, xml_body: bytes) -> str:
+        url = f"{self._settings.escl_base_url}/eSCL/ScanJobs"
+        response = await self._send_request("POST", url, xml_body, "text/xml", 25.0)
+        location = response.headers.get("location")
+        if response.status_code not in (200, 201) or not location:
+            raise PrinterGatewayError(f"eSCL rejected scan job (HTTP {response.status_code}).")
+        return urljoin(f"{self._settings.escl_base_url}/", location).rstrip("/")
+
+    async def _collect_scan_pages(self, job_url: str, multi_page: bool) -> list[bytes]:
+        pages: list[bytes] = []
+        limit = _MAX_ADF_PAGES if multi_page else 1
+        # Loop invariant: pages contains all successfully fetched pages 1..len(pages).
+        for _ in range(limit):
+            page = await self._fetch_next_document(job_url)
+            if page is None:
+                break
+            pages.append(page)
+        if not pages:
+            raise PrinterGatewayError("Scanner returned no image data (check paper in flatbed/ADF).")
+        return pages
+
+    async def _fetch_next_document(self, job_url: str) -> bytes | None:
+        response = await self._send_request(
+            "GET", f"{job_url}/NextDocument", None, None, self._settings.scan_timeout_sec
+        )
+        if response.status_code == 404:
+            return None
+        if response.status_code != 200 or not response.content:
+            raise PrinterGatewayError(f"eSCL NextDocument failed (HTTP {response.status_code}).")
+        return response.content
+
+    async def _fetch_optional_text(self, base: str, path: str) -> tuple[str, str | None]:
+        try:
+            response = await self._send_request(
+                "GET", f"{base}{path}", None, None, self._settings.default_timeout_sec
+            )
+        except PrinterGatewayError as exc:
+            logger.warning("Printer fetch failed for %s: %s", path, exc)
+            return "", f"{path}: {exc}"
+        return self._extract_ok_body(path, response)
+
+    async def _send_request(
+        self,
+        method: str,
+        url: str,
+        content: bytes | None,
+        content_type: str | None,
+        timeout: float,
+    ) -> httpx.Response:
+        headers = {"Content-Type": content_type} if content_type else {}
+        try:
+            async with self._throttle:
+                return await self._client.request(
+                    method, url, content=content, headers=headers, timeout=timeout
+                )
+        except httpx.HTTPError as exc:
+            raise PrinterGatewayError(f"Printer request failed ({url}): {exc}") from exc
+
+    @staticmethod
+    def _extract_ok_body(path: str, response: httpx.Response) -> tuple[str, str | None]:
+        if response.status_code == 200:
+            return response.text, None
+        return "", f"{path}: HTTP {response.status_code}"
+
+    @staticmethod
+    def _extract_escl_headers(response: httpx.Response) -> dict[str, str]:
+        headers: dict[str, str] = {"Content-Type": response.headers.get("content-type", "text/xml")}
+        location = response.headers.get("location")
+        if location:
+            headers["Location"] = urlparse(location).path or location
+        return headers
+
+    def _validate_print_payload(self, payload: bytes) -> None:
+        if not payload or len(payload) > self._settings.max_upload_bytes:
+            raise PrinterValidationError("Print file must be non-empty and within configured size limit.")
+
+    @staticmethod
+    def _validate_scan_options(options: ScanJobOptions) -> None:
+        max_dpi = 300 if options.source == "Feeder" else 1200
+        valid = (
+            options.source in _ALLOWED_SOURCES
+            and options.color_mode in _ALLOWED_COLORS
+            and options.doc_format in _ALLOWED_FORMATS
+            and options.intent in _ALLOWED_INTENTS
+            and options.content_type in _ALLOWED_CONTENT_TYPES
+            and 75 <= options.dpi <= max_dpi
+        )
+        if not valid:
+            raise PrinterValidationError(f"Invalid scan parameters (max {max_dpi} PPI for {options.source}).")
+
+    @staticmethod
+    def _sanitize_path(path: str) -> str:
+        if not path.startswith("/") or ".." in path or "://" in path:
+            raise PrinterValidationError("Path must start with '/' and remain relative to printer host.")
+        return path

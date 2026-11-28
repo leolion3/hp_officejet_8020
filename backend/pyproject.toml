@@ -1,0 +1,18 @@
+[project]
+name = "hp-webui-backend"
+version = "2.0.0"
+description = "Production async FastAPI print/scan gateway and IPP/eSCL network proxy"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115.6,<1.0.0",
+    "httpx>=0.28.1,<1.0.0",
+    "pillow>=11.0.0,<12.0.0",
+    "pydantic-settings>=2.7.0,<3.0.0",
+    "pypdf>=5.1.0,<6.0.0",
+    "python-multipart>=0.0.20,<1.0.0",
+    "uvicorn[standard]>=0.34.0,<1.0.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

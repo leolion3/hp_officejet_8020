@@ -1,0 +1,204 @@
+"""Production FastAPI application factory, Web API, and OS-native IPP/eSCL proxy."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+import httpx
+from fastapi import FastAPI, File, Form, Query, Request, UploadFile
+from fastapi.responses import JSONResponse, Response
+
+from app.auth import HpAdaptiveAuth
+from app.config import PrinterSettings, load_settings
+from app.exceptions import PrinterGatewayError, PrinterValidationError
+from app.gateway import HpPrinterGateway, PrinterGateway
+from app.schemas import (
+    DashboardResponse,
+    HealthResponse,
+    PrintJobOptions,
+    PrintJobResponse,
+    RawEndpointResponse,
+    ScanJobOptions,
+)
+
+
+def create_app(settings: PrinterSettings | None = None) -> FastAPI:
+    """Create and configure the stateless FastAPI service and IPP/eSCL proxy.
+
+    Hoare Triple:
+        {P}: settings is None or a validated PrinterSettings instance.
+        C:   Configure logging, async httpx pool + semaphore, handlers, and API/proxy routes.
+        {Q}: Returns ready-to-serve FastAPI application.
+    """
+    resolved = settings or load_settings()
+    _configure_logging(resolved.log_level)
+    application = FastAPI(
+        title="HP Local Control API & IPP Proxy",
+        version="2.0.0",
+        lifespan=_build_lifespan(resolved),
+    )
+    _register_exception_handlers(application)
+    _register_api_routes(application, resolved)
+    _register_network_proxy_routes(application)
+    return application
+
+
+def _build_lifespan(settings: PrinterSettings):
+    @asynccontextmanager
+    async def _lifespan(application: FastAPI) -> AsyncIterator[None]:
+        client = _create_http_client(settings)
+        throttle = asyncio.Semaphore(settings.printer_max_concurrency)
+        application.state.gateway = HpPrinterGateway(settings, client, throttle)
+        try:
+            yield
+        finally:
+            await client.aclose()
+
+    return _lifespan
+
+
+def _register_exception_handlers(application: FastAPI) -> None:
+    @application.exception_handler(PrinterGatewayError)
+    async def _handle_gateway_error(_: Request, exc: PrinterGatewayError) -> JSONResponse:
+        return JSONResponse(status_code=502, content={"detail": str(exc)})
+
+    @application.exception_handler(PrinterValidationError)
+    async def _handle_validation_error(_: Request, exc: PrinterValidationError) -> JSONResponse:
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+def _register_api_routes(application: FastAPI, settings: PrinterSettings) -> None:
+    @application.get("/api/health/live", response_model=HealthResponse)
+    async def liveness() -> HealthResponse:
+        return HealthResponse(status="ok")
+
+    @application.get("/api/health/ready", response_model=HealthResponse)
+    async def readiness(request: Request) -> HealthResponse:
+        reachable = await _resolve_gateway(request).check_connectivity()
+        return HealthResponse(status="ready" if reachable else "degraded", printer_reachable=reachable)
+
+    @application.get("/api/dashboard", response_model=DashboardResponse)
+    async def get_dashboard(request: Request) -> DashboardResponse:
+        return await _resolve_gateway(request).fetch_dashboard()
+
+    @application.get("/api/printer-icon")
+    async def get_printer_icon(request: Request) -> Response:
+        data, content_type = await _resolve_gateway(request).fetch_printer_icon()
+        return Response(content=data, media_type=content_type, headers={"Cache-Control": "max-age=86400"})
+
+    @application.post("/api/scan")
+    async def trigger_scan(
+        request: Request,
+        source: str = Form("Platen"),
+        color_mode: str = Form("RGB24"),
+        dpi: int = Form(300),
+        doc_format: str = Form("application/pdf"),
+        intent: str = Form("Document"),
+        content_type: str = Form("TextAndPhoto"),
+        brightness: int = Form(1000),
+        contrast: int = Form(1000),
+        threshold: int = Form(128),
+        x_offset: int = Form(0),
+        y_offset: int = Form(0),
+        width: int = Form(2480),
+        height: int = Form(3508),
+        edge_detection: bool = Form(False),
+        multi_page: bool = Form(True),
+    ) -> Response:
+        options = ScanJobOptions(
+            source=source, color_mode=color_mode, dpi=dpi, doc_format=doc_format,
+            intent=intent, content_type=content_type, brightness=brightness,
+            contrast=contrast, threshold=threshold, x_offset=x_offset,
+            y_offset=y_offset, width=width, height=height,
+            edge_detection=edge_detection, multi_page=multi_page,
+        )
+        data, mime, ext = await _resolve_gateway(request).execute_scan(options)
+        headers = {"Content-Disposition": f'attachment; filename="scan.{ext}"'}
+        return Response(content=data, media_type=mime, headers=headers)
+
+    @application.post("/api/print", response_model=PrintJobResponse)
+    async def trigger_print(
+        request: Request,
+        file: UploadFile = File(...),
+        copies: int = Form(1),
+        media_size: str = Form("iso_a4_210x297mm"),
+        media_type: str = Form("stationery"),
+        sides: str = Form("one-sided"),
+        color_mode: str = Form("color"),
+        quality: int = Form(4),
+        orientation: int = Form(3),
+        scaling: str = Form("auto"),
+        page_range: str = Form(""),
+    ) -> PrintJobResponse:
+        payload = await file.read(settings.max_upload_bytes + 1)
+        options = PrintJobOptions(
+            copies=copies, media_size=media_size, media_type=media_type,
+            sides=sides, color_mode=color_mode, quality=quality,
+            orientation=orientation, scaling=scaling, page_range=page_range,
+        )
+        mime = file.content_type or "application/octet-stream"
+        return await _resolve_gateway(request).submit_print_job(file.filename or "document", mime, payload, options)
+
+    @application.get("/api/raw", response_model=RawEndpointResponse)
+    async def inspect_raw(
+        request: Request, path: str = Query("/DevMgmt/ProductStatusDyn.xml")
+    ) -> RawEndpointResponse:
+        return await _resolve_gateway(request).fetch_raw_endpoint(path)
+
+
+def _register_network_proxy_routes(application: FastAPI) -> None:
+    @application.post("/ipp")
+    @application.post("/ipp/print")
+    @application.post("/ipp/printer")
+    async def ipp_network_proxy(request: Request) -> Response:
+        """Transparent IPP 2.0 endpoint for macOS, Windows, Linux, iOS, and Android."""
+        raw_body = await request.body()
+        status_code, content, content_type = await _resolve_gateway(request).proxy_ipp_request(raw_body)
+        return Response(content=content, status_code=status_code, media_type=content_type)
+
+    @application.api_route("/eSCL/{subpath:path}", methods=["GET", "POST", "DELETE"])
+    async def escl_network_proxy(request: Request, subpath: str) -> Response:
+        """Transparent eSCL/AirScan endpoint for desktop and mobile scanners."""
+        body = await request.body() if request.method == "POST" else None
+        status_code, content, headers = await _resolve_gateway(request).proxy_escl_request(
+            request.method, subpath, body, request.headers.get("content-type")
+        )
+        return Response(content=content, status_code=status_code, headers=headers)
+
+
+def _resolve_gateway(request: Request) -> PrinterGateway:
+    return request.app.state.gateway
+
+
+def _create_http_client(settings: PrinterSettings) -> httpx.AsyncClient:
+    verify = settings.printer_ca_bundle or settings.printer_verify_tls
+    auth = _resolve_auth(settings)
+    limits = httpx.Limits(
+        max_connections=settings.printer_max_connections,
+        max_keepalive_connections=min(4, settings.printer_max_connections),
+    )
+    return httpx.AsyncClient(verify=verify, auth=auth, follow_redirects=True, limits=limits)
+
+
+def _resolve_auth(settings: PrinterSettings) -> httpx.Auth | None:
+    if not settings.has_credentials or settings.printer_password is None:
+        return None
+    return HpAdaptiveAuth(
+        username=settings.printer_username,
+        password=settings.printer_password.get_secret_value(),
+        mode=settings.printer_auth_mode,
+    )
+
+
+def _configure_logging(level_name: str) -> None:
+    level = getattr(logging, level_name.upper(), logging.INFO)
+    logging.basicConfig(
+        level=level,
+        format='{"ts":"%(asctime)s","level":"%(levelname)s","logger":"%(name)s","msg":"%(message)s"}',
+    )
+
+
+app = create_app()
