@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 import logging
 from datetime import datetime, timezone
 from typing import Protocol
@@ -66,6 +67,10 @@ class PrinterGateway(Protocol):
     async def set_quiet_mode(self, payload: QuietModeUpdateRequest) -> DeviceInfo: ...
 
     async def execute_scan(self, options: ScanJobOptions) -> tuple[bytes, str, str]: ...
+
+    def iter_scan_pages(
+        self, options: ScanJobOptions
+    ) -> AsyncIterator[tuple[int, bytes, str, str]]: ...
 
     async def submit_print_job(
         self, filename: str, mime_type: str, payload: bytes, options: PrintJobOptions
@@ -158,20 +163,51 @@ class HpPrinterGateway:
         return parse_device_info(updated_xml)
 
     async def execute_scan(self, options: ScanJobOptions) -> tuple[bytes, str, str]:
-        """Execute a Platen or multi-page ADF eSCL scan with optional edge-detection crop.
+        """Execute a Platen or combined multi-page ADF scan into a single output file.
 
         Hoare Triple:
             {P}: options is a ScanJobOptions instance.
-            C:   Validate options, create eSCL job, fetch 1..N pages, and DELETE unfinished jobs.
+            C:   Create eSCL job, fetch 1 page (Platen) or all ADF pages until 404, process output.
             {Q}: Returns (payload_bytes, mime_type, extension) with no dangling printer job.
         """
         self._validate_scan_options(options)
         wire_format = "image/jpeg" if options.edge_detection else options.doc_format
         job_url = await self._create_escl_job(build_escl_scan_xml(options, wire_format))
-        pages = await self._collect_and_finalize_pages(job_url, options)
+        pages = await self._collect_and_finalize_pages(job_url, options.source == "Feeder")
         return await asyncio.to_thread(
             process_scan_pages, pages, options.doc_format, options.edge_detection
         )
+
+    async def iter_scan_pages(
+        self, options: ScanJobOptions
+    ) -> AsyncIterator[tuple[int, bytes, str, str]]:
+        """Drain the entire ADF stack and yield each sheet as its own processed file.
+
+        Hoare Triple:
+            {P}: options is a ScanJobOptions instance.
+            C:   Create one eSCL job, yield (page_num, data, mime, ext) per sheet until 404,
+                 and DELETE the job only if interrupted before the feeder is exhausted.
+            {Q}: Yields >= 1 processed page tuples; printer scanner job is cleanly closed.
+        """
+        self._validate_scan_options(options)
+        wire_format = "image/jpeg" if options.edge_detection else options.doc_format
+        job_url = await self._create_escl_job(build_escl_scan_xml(options, wire_format))
+        exhausted = False
+        yielded = 0
+        try:
+            # Loop invariant: yielded equals the number of sheets already delivered to caller.
+            for page_num in range(1, _MAX_ADF_PAGES + 1):
+                raw_page = await self._fetch_next_document(job_url)
+                if raw_page is None:
+                    exhausted = True
+                    break
+                data, mime, ext = await self._process_single_page(raw_page, options)
+                yielded += 1
+                yield page_num, data, mime, ext
+            if yielded == 0:
+                raise PrinterGatewayError("Scanner returned no image data (check paper in flatbed/ADF).")
+        finally:
+            await self._cancel_if_needed(job_url, not exhausted)
 
     async def submit_print_job(
         self, filename: str, mime_type: str, payload: bytes, options: PrintJobOptions
@@ -302,23 +338,20 @@ class HpPrinterGateway:
             raise PrinterGatewayError(f"eSCL rejected scan job (HTTP {response.status_code}).")
         return urljoin(f"{self._settings.escl_base_url}/", location).rstrip("/")
 
-    async def _collect_and_finalize_pages(
-        self, job_url: str, options: ScanJobOptions
-    ) -> list[bytes]:
-        multi_page = options.source == "Feeder" and options.multi_page
+    async def _collect_and_finalize_pages(self, job_url: str, is_feeder: bool) -> list[bytes]:
         needs_cancel = True
         try:
-            pages, exhausted = await self._collect_scan_pages(job_url, multi_page)
-            needs_cancel = options.source == "Feeder" and not exhausted
+            pages, exhausted = await self._collect_scan_pages(job_url, is_feeder)
+            needs_cancel = is_feeder and not exhausted
             return pages
         finally:
             await self._cancel_if_needed(job_url, needs_cancel)
 
-    async def _collect_scan_pages(self, job_url: str, multi_page: bool) -> tuple[list[bytes], bool]:
+    async def _collect_scan_pages(self, job_url: str, is_feeder: bool) -> tuple[list[bytes], bool]:
         pages: list[bytes] = []
-        limit = _MAX_ADF_PAGES if multi_page else 1
+        limit = _MAX_ADF_PAGES if is_feeder else 1
         exhausted = False
-        # Loop invariant: pages contains fetched pages 1..len(pages); exhausted is True iff printer returned 404.
+        # Loop invariant: pages contains fetched pages 1..len(pages); exhausted is True iff 404 received.
         for _ in range(limit):
             page = await self._fetch_next_document(job_url)
             if page is None:
@@ -328,6 +361,13 @@ class HpPrinterGateway:
         if not pages:
             raise PrinterGatewayError("Scanner returned no image data (check paper in flatbed/ADF).")
         return pages, exhausted
+
+    async def _process_single_page(
+        self, raw_page: bytes, options: ScanJobOptions
+    ) -> tuple[bytes, str, str]:
+        return await asyncio.to_thread(
+            process_scan_pages, [raw_page], options.doc_format, options.edge_detection
+        )
 
     async def _cancel_if_needed(self, job_url: str, needs_cancel: bool) -> None:
         if not needs_cancel:

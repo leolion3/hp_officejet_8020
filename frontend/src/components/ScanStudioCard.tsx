@@ -45,11 +45,15 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
   const [previewMime, setPreviewMime] = useState("");
 
   const activeCaps = options.source === "Feeder" && capabilities.adf ? capabilities.adf : capabilities.platen;
-  const extHint =
-    options.docFormat === "application/pdf"
+  const separateAdf = options.source === "Feeder" && !options.multiPage;
+  const extHint = separateAdf
+    ? options.docFormat === "application/pdf"
+      ? "-01.pdf"
+      : "-01.jpg"
+    : options.docFormat === "application/pdf"
       ? ".pdf"
-      : options.source === "Feeder" && options.multiPage
-        ? ".jpg / .zip"
+      : options.source === "Feeder"
+        ? ".zip"
         : ".jpg";
 
   useEffect(() => {
@@ -87,16 +91,33 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
   async function handleScan() {
     setBusy(true);
     setStatus(null);
+    let count = 0;
+    let totalBytes = 0;
+    let firstName = "";
+    let lastName = "";
     try {
-      const { blob, filename, contentType } = await api.runScan(options);
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
-      const nextUrl = URL.createObjectURL(blob);
-      setPreviewUrl(nextUrl);
-      setPreviewMime(contentType);
-      triggerDownload(nextUrl, filename);
-      setStatus({ ok: true, text: `Downloaded ${filename} (${(blob.size / 1024).toFixed(1)} KB)` });
+      await api.runScan(options, (file) => {
+        count += 1;
+        totalBytes += file.blob.size;
+        if (!firstName) firstName = file.filename;
+        lastName = file.filename;
+        triggerBlobDownload(file.blob, file.filename);
+        if (file.contentType.startsWith("image/")) {
+          setPreviewMime(file.contentType);
+          setPreviewUrl(URL.createObjectURL(file.blob));
+        }
+        setStatus({
+          ok: true,
+          text:
+            count === 1
+              ? `Downloaded ${file.filename} (${(file.blob.size / 1024).toFixed(1)} KB)`
+              : `Downloaded ${count} files (${firstName} … ${lastName}, ${(totalBytes / 1024).toFixed(1)} KB)`,
+        });
+      });
     } catch (error) {
-      setStatus({ ok: false, text: error instanceof Error ? error.message : String(error) });
+      const msg = error instanceof Error ? error.message : String(error);
+      const prefix = count > 0 ? `Downloaded ${count} page(s) before error: ` : "";
+      setStatus({ ok: false, text: `${prefix}${msg}` });
     } finally {
       setBusy(false);
     }
@@ -307,7 +328,7 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
               <ToggleChip
                 checked={options.multiPage}
                 icon="fa-copy"
-                label="Multi-Page ADF Stack"
+                label={options.multiPage ? "Combine ADF into Single File" : "Separate File per ADF Sheet"}
                 onToggle={() => patch("multiPage", !options.multiPage)}
               />
             )}
@@ -459,9 +480,11 @@ function ToggleChip({
   );
 }
 
-function triggerDownload(objectUrl: string, filename: string) {
+function triggerBlobDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
-  link.href = objectUrl;
+  link.href = url;
   link.download = filename;
   link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }

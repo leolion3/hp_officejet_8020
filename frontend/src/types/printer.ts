@@ -215,6 +215,13 @@ export interface PrintJobOptions {
   pageRange: string;
 }
 
+export interface ScanFileResult {
+  page: number;
+  blob: Blob;
+  filename: string;
+  contentType: string;
+}
+
 export interface ScanJobOptions {
   source: "Platen" | "Feeder";
   colorMode: "RGB24" | "Grayscale8" | "BlackAndWhite1";

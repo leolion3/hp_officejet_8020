@@ -1,6 +1,8 @@
 """Production FastAPI application factory, Web API, SSE stream, and OS-native IPP/eSCL proxy."""
 
 from __future__ import annotations
+import base64
+import json
 import re
 from urllib.parse import quote
 
@@ -141,7 +143,10 @@ def _register_api_routes(application: FastAPI, settings: PrinterSettings) -> Non
             edge_detection=edge_detection, multi_page=multi_page,
             filename=filename,
         )
-        data, mime, ext = await _resolve_gateway(request).execute_scan(options)
+        gateway = _resolve_gateway(request)
+        if options.source == "Feeder" and not options.multi_page:
+            return await _build_separate_scan_stream(gateway, options)
+        data, mime, ext = await gateway.execute_scan(options)
         headers = {"Content-Disposition": _build_content_disposition(options.filename, ext)}
         return Response(content=data, media_type=mime, headers=headers)
 
@@ -236,14 +241,48 @@ _UNSAFE_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]+')
 _KNOWN_SCAN_EXT = re.compile(r"\.(?:pdf|jpe?g|zip)$", re.IGNORECASE)
 
 
-def _build_content_disposition(raw_name: str, ext: str) -> str:
-    """Build an RFC 6266 / RFC 5987 Content-Disposition attachment header.
+async def _build_separate_scan_stream(
+    gateway: PrinterGateway, options: ScanJobOptions
+) -> StreamingResponse:
+    stream = gateway.iter_scan_pages(options)
+    first_page = await anext(stream)
+    stem = _sanitize_scan_stem(options.filename)
+    headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+    return StreamingResponse(
+        _ndjson_scan_generator(first_page, stream, stem),
+        media_type="application/x-ndjson",
+        headers=headers,
+    )
 
-    Hoare Triple:
-        {P}: raw_name is an untrusted user string; ext is a safe extension without dot.
-        C:   Sanitize stem, derive ASCII fallback, and percent-encode UTF-8 filename*.
-        {Q}: Returns header value safe against header injection and invalid path characters.
-    """
+
+async def _ndjson_scan_generator(
+    first_page: tuple[int, bytes, str, str],
+    stream: AsyncIterator[tuple[int, bytes, str, str]],
+    stem: str,
+) -> AsyncIterator[str]:
+    try:
+        yield _encode_scan_page_line(first_page, stem)
+        # Loop invariant: each yielded line is a complete self-contained NDJSON file payload.
+        async for page_item in stream:
+            yield _encode_scan_page_line(page_item, stem)
+    except PrinterGatewayError as exc:
+        yield json.dumps({"error": str(exc)}) + "\n"
+    finally:
+        await stream.aclose()
+
+
+def _encode_scan_page_line(page_item: tuple[int, bytes, str, str], stem: str) -> str:
+    page_num, data, mime, ext = page_item
+    payload = {
+        "page": page_num,
+        "filename": f"{stem}-{page_num:02d}.{ext}",
+        "content_type": mime,
+        "data": base64.b64encode(data).decode("ascii"),
+    }
+    return json.dumps(payload) + "\n"
+
+
+def _build_content_disposition(raw_name: str, ext: str) -> str:
     stem = _sanitize_scan_stem(raw_name)
     utf8_name = f"{stem}.{ext}"
     ascii_stem = _to_ascii_stem(stem)
