@@ -1,5 +1,6 @@
 """Production FastAPI application factory, Web API, SSE stream, and OS-native IPP/eSCL proxy."""
-
+import re
+from urllib.parse import quote
 from __future__ import annotations
 
 import asyncio
@@ -129,6 +130,7 @@ def _register_api_routes(application: FastAPI, settings: PrinterSettings) -> Non
         height: int = Form(3508),
         edge_detection: bool = Form(False),
         multi_page: bool = Form(True),
+        filename: str = Form(""),
     ) -> Response:
         options = ScanJobOptions(
             source=source, color_mode=color_mode, dpi=dpi, doc_format=doc_format,
@@ -136,9 +138,10 @@ def _register_api_routes(application: FastAPI, settings: PrinterSettings) -> Non
             contrast=contrast, threshold=threshold, x_offset=x_offset,
             y_offset=y_offset, width=width, height=height,
             edge_detection=edge_detection, multi_page=multi_page,
+            filename=filename,
         )
         data, mime, ext = await _resolve_gateway(request).execute_scan(options)
-        headers = {"Content-Disposition": f'attachment; filename="scan.{ext}"'}
+        headers = {"Content-Disposition": _build_content_disposition(options.filename, ext)}
         return Response(content=data, media_type=mime, headers=headers)
 
     @application.post("/api/print", response_model=PrintJobResponse)
@@ -228,5 +231,34 @@ def _configure_logging(level_name: str) -> None:
         format='{"ts":"%(asctime)s","level":"%(levelname)s","logger":"%(name)s","msg":"%(message)s"}',
     )
 
+_UNSAFE_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]+')
+_KNOWN_SCAN_EXT = re.compile(r"\.(?:pdf|jpe?g|zip)$", re.IGNORECASE)
+
+
+def _build_content_disposition(raw_name: str, ext: str) -> str:
+    """Build an RFC 6266 / RFC 5987 Content-Disposition attachment header.
+
+    Hoare Triple:
+        {P}: raw_name is an untrusted user string; ext is a safe extension without dot.
+        C:   Sanitize stem, derive ASCII fallback, and percent-encode UTF-8 filename*.
+        {Q}: Returns header value safe against header injection and invalid path characters.
+    """
+    stem = _sanitize_scan_stem(raw_name)
+    utf8_name = f"{stem}.{ext}"
+    ascii_stem = _to_ascii_stem(stem)
+    encoded = quote(utf8_name, safe="")
+    return f'attachment; filename="{ascii_stem}.{ext}"; filename*=UTF-8\'\'{encoded}'
+
+
+def _sanitize_scan_stem(raw_name: str) -> str:
+    cleaned = _UNSAFE_FILENAME_CHARS.sub(" ", raw_name).strip()
+    cleaned = _KNOWN_SCAN_EXT.sub("", cleaned).strip(" .")
+    cleaned = re.sub(r"\s+", " ", cleaned)[:100].strip(" .")
+    return cleaned or "scan"
+
+
+def _to_ascii_stem(stem: str) -> str:
+    ascii_only = "".join(ch if 32 <= ord(ch) < 127 and ch not in '";\\' else "_" for ch in stem)
+    return ascii_only.strip(" ._") or "scan"
 
 app = create_app()

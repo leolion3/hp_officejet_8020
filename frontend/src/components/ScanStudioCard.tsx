@@ -37,6 +37,7 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
     height: 3508,
     edgeDetection: false,
     multiPage: true,
+    filename: "",
   });
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
@@ -44,6 +45,12 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
   const [previewMime, setPreviewMime] = useState("");
 
   const activeCaps = options.source === "Feeder" && capabilities.adf ? capabilities.adf : capabilities.platen;
+  const extHint =
+    options.docFormat === "application/pdf"
+      ? ".pdf"
+      : options.source === "Feeder" && options.multiPage
+        ? ".jpg / .zip"
+        : ".jpg";
 
   useEffect(() => {
     return () => {
@@ -306,12 +313,32 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
             )}
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-3">
+            <label className="flex-1 flex flex-col gap-1.5 text-xs font-medium text-slate-400">
+              <span>File Name (optional)</span>
+              <div className="flex items-center rounded-xl border border-slate-700 bg-slate-950 focus-within:border-sky-500 transition overflow-hidden">
+                <input
+                  type="text"
+                  maxLength={120}
+                  value={options.filename}
+                  placeholder="scan"
+                  onChange={(e) => patch("filename", e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !busy) void handleScan();
+                  }}
+                  className="w-full bg-transparent px-3 py-2.5 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none"
+                />
+                <span className="shrink-0 border-l border-slate-800 bg-slate-900/80 px-2.5 py-2.5 font-mono text-xs text-slate-400">
+                  {extHint}
+                </span>
+              </div>
+            </label>
+
             <button
               type="button"
               onClick={handleScan}
               disabled={busy}
-              className="inline-flex items-center gap-2 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-40 px-5 py-2.5 text-sm font-semibold text-slate-950 transition"
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-40 px-5 py-2.5 text-sm font-semibold text-slate-950 transition shrink-0"
             >
               <i className={`fa-solid ${busy ? "fa-spinner fa-spin" : "fa-bolt"}`} />
               <span>{busy ? "Scanning..." : "Scan & Download"}</span>

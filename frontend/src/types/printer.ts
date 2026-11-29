@@ -231,6 +231,7 @@ export interface ScanJobOptions {
   height: number;
   edgeDetection: boolean;
   multiPage: boolean;
+  filename: string;
 }
 
 export interface PrintJobResult {

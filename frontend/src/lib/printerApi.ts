@@ -24,6 +24,34 @@ export interface PrinterApiClient {
 export class HttpPrinterApiClient implements PrinterApiClient {
   constructor(private readonly apiPrefix: string = "/api") {}
 
+  private parseDownloadFilename(
+    disposition: string | null,
+    requestedName: string,
+    ext: string
+  ): string {
+    const utf8Match = disposition?.match(/filename\*=UTF-8''([^;\s]+)/i);
+    if (utf8Match?.[1]) {
+      return this.safeDecode(utf8Match[1], ext);
+    }
+    const basicMatch = disposition?.match(/filename="([^"]+)"/i);
+    if (basicMatch?.[1]) {
+      return basicMatch[1];
+    }
+    const stem = requestedName
+      .trim()
+      .replace(/\.(pdf|jpe?g|zip)$/i, "")
+      .replace(/[<>:"/\\|?*]+/g, "_");
+    return `${stem || "scan"}.${ext}`;
+  }
+
+  private safeDecode(encoded: string, ext: string): string {
+    try {
+      return decodeURIComponent(encoded);
+    } catch {
+      return `scan.${ext}`;
+    }
+  }
+
   async getDashboard(): Promise<DashboardData> {
     const response = await fetch(`${this.apiPrefix}/dashboard`, { cache: "no-store" });
     return this.parseJsonOrThrow<DashboardData>(response);
@@ -66,7 +94,12 @@ export class HttpPrinterApiClient implements PrinterApiClient {
     await this.assertOk(response);
     const contentType = response.headers.get("content-type") || options.docFormat;
     const ext = contentType.includes("zip") ? "zip" : contentType.includes("pdf") ? "pdf" : "jpg";
-    return { blob: await response.blob(), filename: `scan.${ext}`, contentType };
+    const filename = this.parseDownloadFilename(
+      response.headers.get("content-disposition"),
+      options.filename,
+      ext
+    );
+    return { blob: await response.blob(), filename, contentType };
   }
 
   async submitPrint(file: File, options: PrintJobOptions): Promise<PrintJobResult> {
@@ -115,6 +148,7 @@ export class HttpPrinterApiClient implements PrinterApiClient {
     form.append("height", String(options.height));
     form.append("edge_detection", String(options.edgeDetection));
     form.append("multi_page", String(options.multiPage));
+    form.append("filename", options.filename.trim());
     return form;
   }
 

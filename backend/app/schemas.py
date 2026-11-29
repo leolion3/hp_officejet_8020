@@ -256,6 +256,7 @@ class ScanJobOptions(BaseModel):
     height: int = Field(default=3508, ge=8, le=4200)
     edge_detection: bool = Field(default=False)
     multi_page: bool = Field(default=True)
+    filename: str = Field(default="", max_length=120)
 
 
 class DashboardResponse(BaseModel):
