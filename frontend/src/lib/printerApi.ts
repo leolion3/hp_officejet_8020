@@ -10,6 +10,14 @@ import type {
   ScanJobOptions,
 } from "@/types/printer";
 
+interface NdjsonScanMessage {
+  page?: number;
+  filename?: string;
+  content_type?: string;
+  data?: string;
+  error?: string;
+}
+
 export interface PrinterApiClient {
   getDashboard(): Promise<DashboardData>;
   updateQuietMode(payload: QuietModePayload): Promise<DeviceInfo>;
@@ -28,39 +36,34 @@ export interface PrinterApiClient {
 export class HttpPrinterApiClient implements PrinterApiClient {
   constructor(private readonly apiPrefix: string = "/api") {}
 
-  private parseDownloadFilename(
-    disposition: string | null,
-    requestedName: string,
-    ext: string
-  ): string {
-    const utf8Match = disposition?.match(/filename\*=UTF-8''([^;\s]+)/i);
-    if (utf8Match?.[1]) {
-      return this.safeDecode(utf8Match[1], ext);
-    }
-    const basicMatch = disposition?.match(/filename="([^"]+)"/i);
-    if (basicMatch?.[1]) {
-      return basicMatch[1];
-    }
-    const stem = requestedName
-      .trim()
-      .replace(/\.(pdf|jpe?g|zip)$/i, "")
-      .replace(/[<>:"/\\|?*]+/g, "_");
-    return `${stem || "scan"}.${ext}`;
-  }
-
-  private safeDecode(encoded: string, ext: string): string {
-    try {
-      return decodeURIComponent(encoded);
-    } catch {
-      return `scan.${ext}`;
-    }
-  }
-
+  /**
+   * Fetch aggregated printer telemetry from the dashboard endpoint.
+   *
+   * Hoare Triple:
+   *   {P}: apiPrefix points to a reachable HP control backend.
+   *   C:   Issue uncached GET /dashboard and parse JSON response.
+   *   {Q}: Returns DashboardData or throws Error on non-2xx response.
+   *
+   * @returns Aggregated DashboardData payload.
+   * @throws Error when the HTTP response is not OK.
+   */
   async getDashboard(): Promise<DashboardData> {
     const response = await fetch(`${this.apiPrefix}/dashboard`, { cache: "no-store" });
     return this.parseJsonOrThrow<DashboardData>(response);
   }
 
+  /**
+   * Persist Quiet Print Mode and optional schedule settings.
+   *
+   * Hoare Triple:
+   *   {P}: payload contains valid QuietModePayload fields.
+   *   C:   PUT JSON payload to /settings/quiet-mode.
+   *   {Q}: Returns updated DeviceInfo or throws Error on failure.
+   *
+   * @param payload Quiet mode toggle and schedule window.
+   * @returns Updated DeviceInfo from the printer.
+   * @throws Error when the printer rejects the update.
+   */
   async updateQuietMode(payload: QuietModePayload): Promise<DeviceInfo> {
     const response = await fetch(`${this.apiPrefix}/settings/quiet-mode`, {
       method: "PUT",
@@ -70,6 +73,18 @@ export class HttpPrinterApiClient implements PrinterApiClient {
     return this.parseJsonOrThrow<DeviceInfo>(response);
   }
 
+  /**
+   * Subscribe to server-sent live print and scan engine updates.
+   *
+   * Hoare Triple:
+   *   {P}: onData and onStateChange are valid callbacks.
+   *   C:   Open EventSource on /status/stream and bind lifecycle handlers.
+   *   {Q}: Returns idempotent cleanup closure that closes the EventSource.
+   *
+   * @param onData Callback invoked with each parsed LiveStatusData snapshot.
+   * @param onStateChange Callback invoked when SSE connectivity changes.
+   * @returns Unsubscribe function that closes the underlying stream.
+   */
   subscribeLiveStatus(
     onData: (status: LiveStatusData) => void,
     onStateChange: (connected: boolean) => void
@@ -77,17 +92,23 @@ export class HttpPrinterApiClient implements PrinterApiClient {
     const source = new EventSource(`${this.apiPrefix}/status/stream`);
     source.onopen = () => onStateChange(true);
     source.onerror = () => onStateChange(false);
-    source.onmessage = (event) => {
-      try {
-        onData(JSON.parse(event.data) as LiveStatusData);
-        onStateChange(true);
-      } catch {
-        // Ignore malformed SSE heartbeats
-      }
-    };
+    source.onmessage = (event) => this.handleLiveStatusMessage(event.data, onData, onStateChange);
     return () => source.close();
   }
 
+  /**
+   * Execute a flatbed, combined ADF, or per-sheet streaming ADF scan.
+   *
+   * Hoare Triple:
+   *   {P}: options is a valid ScanJobOptions configuration.
+   *   C:   POST scan form; stream NDJSON pages or read single binary response.
+   *   {Q}: Returns all downloaded ScanFileResult items and invokes onFile per file.
+   *
+   * @param options Scan parameters including source, format, and optional filename.
+   * @param onFile Optional callback triggered as each file finishes downloading.
+   * @returns Ordered array of downloaded scan files.
+   * @throws Error on HTTP failure, stream error, or scanner error payload.
+   */
   async runScan(
     options: ScanJobOptions,
     onFile?: (file: ScanFileResult) => void
@@ -101,17 +122,24 @@ export class HttpPrinterApiClient implements PrinterApiClient {
     if (contentType.includes("application/x-ndjson")) {
       return this.consumeNdjsonScanStream(response, onFile);
     }
-    const ext = contentType.includes("zip") ? "zip" : contentType.includes("pdf") ? "pdf" : "jpg";
-    const filename = this.parseDownloadFilename(
-      response.headers.get("content-disposition"),
-      options.filename,
-      ext
-    );
-    const file: ScanFileResult = { page: 1, blob: await response.blob(), filename, contentType };
+    const file = await this.resolveSingleScanFile(response, options, contentType);
     onFile?.(file);
     return [file];
   }
 
+  /**
+   * Upload a document and submit an IPP 2.0 print job.
+   *
+   * Hoare Triple:
+   *   {P}: file is a non-empty File and options is a valid PrintJobOptions.
+   *   C:   POST multipart form data to /print.
+   *   {Q}: Returns PrintJobResult or throws Error on HTTP failure.
+   *
+   * @param file Document file to print.
+   * @param options IPP print parameters.
+   * @returns Backend IPP submission result.
+   * @throws Error when the print submission fails.
+   */
   async submitPrint(file: File, options: PrintJobOptions): Promise<PrintJobResult> {
     const response = await fetch(`${this.apiPrefix}/print`, {
       method: "POST",
@@ -120,75 +148,103 @@ export class HttpPrinterApiClient implements PrinterApiClient {
     return this.parseJsonOrThrow<PrintJobResult>(response);
   }
 
+  /**
+   * Fetch a raw LEDM or eSCL endpoint payload for inspection.
+   *
+   * Hoare Triple:
+   *   {P}: path is a relative printer endpoint string.
+   *   C:   GET /raw with URL-encoded path query parameter.
+   *   {Q}: Returns RawEndpointResult or throws Error on non-2xx response.
+   *
+   * @param path Relative path on the printer host.
+   * @returns Raw status, content type, and body payload.
+   * @throws Error when the backend rejects the path or printer request fails.
+   */
   async inspectRaw(path: string): Promise<RawEndpointResult> {
     const encoded = encodeURIComponent(path.trim());
     const response = await fetch(`${this.apiPrefix}/raw?path=${encoded}`, { cache: "no-store" });
     return this.parseJsonOrThrow<RawEndpointResult>(response);
   }
 
-  private buildPrintForm(file: File, options: PrintJobOptions): FormData {
-    const form = new FormData();
-    form.append("file", file);
-    form.append("copies", String(options.copies));
-    form.append("media_size", options.mediaSize);
-    form.append("media_type", options.mediaType);
-    form.append("sides", options.sides);
-    form.append("color_mode", options.colorMode);
-    form.append("quality", String(options.quality));
-    form.append("orientation", String(options.orientation));
-    form.append("scaling", options.scaling);
-    form.append("page_range", options.pageRange);
-    return form;
-  }
-
-  private buildScanForm(options: ScanJobOptions): FormData {
-    const form = new FormData();
-    form.append("source", options.source);
-    form.append("color_mode", options.colorMode);
-    form.append("dpi", String(options.dpi));
-    form.append("doc_format", options.docFormat);
-    form.append("intent", options.intent);
-    form.append("content_type", options.contentType);
-    form.append("brightness", String(options.brightness));
-    form.append("contrast", String(options.contrast));
-    form.append("threshold", String(options.threshold));
-    form.append("x_offset", String(options.xOffset));
-    form.append("y_offset", String(options.yOffset));
-    form.append("width", String(options.width));
-    form.append("height", String(options.height));
-    form.append("edge_detection", String(options.edgeDetection));
-    form.append("multi_page", String(options.multiPage));
-    form.append("filename", options.filename.trim());
-    return form;
-  }
-
-  private async parseJsonOrThrow<T>(response: Response): Promise<T> {
-    await this.assertOk(response);
-    return (await response.json()) as T;
-  }
-
-  private async assertOk(response: Response): Promise<void> {
-    if (response.ok) return;
-    throw new Error(await this.extractDetail(response));
-  }
-
-  private async extractDetail(response: Response): Promise<string> {
+  /**
+   * Parse and forward a single SSE payload without breaking on malformed heartbeats.
+   *
+   * @param rawData Raw string data from the MessageEvent.
+   * @param onData Consumer callback for parsed status snapshots.
+   * @param onStateChange Callback marking stream connectivity as active.
+   */
+  private handleLiveStatusMessage(
+    rawData: string,
+    onData: (status: LiveStatusData) => void,
+    onStateChange: (connected: boolean) => void
+  ): void {
     try {
-      const body = (await response.json()) as { detail?: string };
-      return body.detail || response.statusText;
+      onData(JSON.parse(rawData) as LiveStatusData);
+      onStateChange(true);
     } catch {
-      return response.statusText || `HTTP ${response.status}`;
+      // Ignore malformed SSE heartbeats
     }
   }
 
+  /**
+   * Convert a non-streaming binary scan response into a single ScanFileResult.
+   *
+   * @param response Completed Fetch response containing binary scan data.
+   * @param options Original scan options for fallback filename derivation.
+   * @param contentType Resolved MIME type of the response.
+   * @returns Single-page ScanFileResult.
+   */
+  private async resolveSingleScanFile(
+    response: Response,
+    options: ScanJobOptions,
+    contentType: string
+  ): Promise<ScanFileResult> {
+    const ext = contentType.includes("zip") ? "zip" : contentType.includes("pdf") ? "pdf" : "jpg";
+    const filename = this.parseDownloadFilename(
+      response.headers.get("content-disposition"),
+      options.filename,
+      ext
+    );
+    return { page: 1, blob: await response.blob(), filename, contentType };
+  }
+
+  /**
+   * Stream an NDJSON multi-file scan response and guarantee reader cleanup.
+   *
+   * @param response Streaming Fetch response with application/x-ndjson body.
+   * @param onFile Optional per-page callback.
+   * @returns Array of all received ScanFileResult objects.
+   * @throws Error when streaming is unsupported or a line contains an error.
+   */
   private async consumeNdjsonScanStream(
     response: Response,
     onFile?: (file: ScanFileResult) => void
   ): Promise<ScanFileResult[]> {
     const reader = response.body?.getReader();
     if (!reader) throw new Error("Browser does not support streaming scan responses.");
-    const decoder = new TextDecoder();
     const files: ScanFileResult[] = [];
+    try {
+      await this.readNdjsonChunks(reader, files, onFile);
+      return files;
+    } finally {
+      await reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
+  }
+
+  /**
+   * Incrementally decode UTF-8 chunks into newline-delimited JSON lines.
+   *
+   * @param reader Active ReadableStreamDefaultReader over response bytes.
+   * @param files Accumulator array for decoded scan files.
+   * @param onFile Optional per-page callback.
+   */
+  private async readNdjsonChunks(
+    reader: ReadableStreamDefaultReader<Uint8Array>,
+    files: ScanFileResult[],
+    onFile?: (file: ScanFileResult) => void
+  ): Promise<void> {
+    const decoder = new TextDecoder();
     let buffer = "";
     // Loop invariant: files holds all completed pages parsed from earlier NDJSON lines.
     while (true) {
@@ -199,59 +255,85 @@ export class HttpPrinterApiClient implements PrinterApiClient {
       this.dispatchNdjsonLines(lines, files, onFile);
       if (done) break;
     }
-    return files;
   }
 
+  /**
+   * Parse a batch of complete NDJSON lines and emit each valid file.
+   *
+   * @param lines Complete newline-separated strings from the current chunk.
+   * @param files Accumulator array for decoded scan files.
+   * @param onFile Optional per-page callback.
+   */
   private dispatchNdjsonLines(
     lines: string[],
     files: ScanFileResult[],
     onFile?: (file: ScanFileResult) => void
   ): void {
+    // Loop invariant: files contains every non-empty valid file from processed lines.
     for (const raw of lines) {
-      const trimmed = raw.trim();
-      if (!trimmed) continue;
-      const msg = JSON.parse(trimmed) as {
-        page?: number;
-        filename?: string;
-        content_type?: string;
-        data?: string;
-        error?: string;
-      };
-      if (msg.error) throw new Error(msg.error);
-      if (!msg.data || !msg.filename || !msg.content_type) continue;
-      const file: ScanFileResult = {
-        page: msg.page ?? files.length + 1,
-        filename: msg.filename,
-        contentType: msg.content_type,
-        blob: this.base64ToBlob(msg.data, msg.content_type),
-      };
+      const file = this.parseNdjsonLine(raw, files.length + 1);
+      if (!file) continue;
       files.push(file);
       onFile?.(file);
     }
   }
 
+  /**
+   * Decode a single NDJSON line into a ScanFileResult or throw on backend error.
+   *
+   * @param raw Raw line string.
+   * @param fallbackPage Page number used when the server omits page index.
+   * @returns Parsed ScanFileResult, or null for blank/incomplete lines.
+   * @throws Error if the JSON payload carries an error field.
+   */
+  private parseNdjsonLine(raw: string, fallbackPage: number): ScanFileResult | null {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const msg = JSON.parse(trimmed) as NdjsonScanMessage;
+    if (msg.error) throw new Error(msg.error);
+    if (!msg.data || !msg.filename || !msg.content_type) return null;
+    return {
+      page: msg.page ?? fallbackPage,
+      filename: msg.filename,
+      contentType: msg.content_type,
+      blob: this.base64ToBlob(msg.data, msg.content_type),
+    };
+  }
+
+  /**
+   * Decode an ASCII Base64 string into a typed Blob.
+   *
+   * @param base64 Base64-encoded binary payload.
+   * @param contentType MIME type assigned to the resulting Blob.
+   * @returns Decoded Blob instance.
+   */
   private base64ToBlob(base64: string, contentType: string): Blob {
     const binary = atob(base64);
     const bytes = new Uint8Array(binary.length);
+    // Loop invariant: bytes[0..i-1] equals the decoded byte values of binary[0..i-1].
     for (let i = 0; i < binary.length; i += 1) {
       bytes[i] = binary.charCodeAt(i);
     }
     return new Blob([bytes], { type: contentType });
   }
 
+  /**
+   * Resolve download filename from Content-Disposition or fallback to requested name.
+   *
+   * @param disposition Raw Content-Disposition response header.
+   * @param requestedName User-supplied filename input.
+   * @param ext Safe file extension without leading dot.
+   * @returns Sanitized download filename including extension.
+   */
   private parseDownloadFilename(
     disposition: string | null,
     requestedName: string,
     ext: string
   ): string {
-    const utf8Match = disposition?.match(/filename\*=UTF-8''([^;\s]+)/i);
-    if (utf8Match?.[1]) {
-      return this.safeDecode(utf8Match[1], ext);
-    }
+    const utf8Match = disposition?.match(/filename\*=UTF-8''([^;\s"]+)/i);
+    if (utf8Match?.[1]) return this.safeDecode(utf8Match[1], ext);
     const basicMatch = disposition?.match(/filename="([^"]+)"/i);
-    if (basicMatch?.[1]) {
-      return basicMatch[1];
-    }
+    if (basicMatch?.[1]) return basicMatch[1];
     const stem = requestedName
       .trim()
       .replace(/\.(pdf|jpe?g|zip)$/i, "")
@@ -259,11 +341,120 @@ export class HttpPrinterApiClient implements PrinterApiClient {
     return `${stem || "scan"}.${ext}`;
   }
 
+  /**
+   * Safely percent-decode an RFC 5987 filename without throwing on malformed input.
+   *
+   * @param encoded Percent-encoded UTF-8 filename.
+   * @param ext Fallback extension if decoding fails.
+   * @returns Decoded filename or fallback `scan.<ext>`.
+   */
   private safeDecode(encoded: string, ext: string): string {
     try {
       return decodeURIComponent(encoded);
     } catch {
       return `scan.${ext}`;
+    }
+  }
+
+  /**
+   * Build multipart FormData for an IPP print submission.
+   *
+   * @param file Document file to upload.
+   * @param options Print job configuration.
+   * @returns Populated FormData payload.
+   */
+  private buildPrintForm(file: File, options: PrintJobOptions): FormData {
+    return this.createFormData({
+      file,
+      copies: String(options.copies),
+      media_size: options.mediaSize,
+      media_type: options.mediaType,
+      sides: options.sides,
+      color_mode: options.colorMode,
+      quality: String(options.quality),
+      orientation: String(options.orientation),
+      scaling: options.scaling,
+      page_range: options.pageRange,
+    });
+  }
+
+  /**
+   * Build multipart FormData for an eSCL scan request.
+   *
+   * @param options Scan job configuration.
+   * @returns Populated FormData payload.
+   */
+  private buildScanForm(options: ScanJobOptions): FormData {
+    return this.createFormData({
+      source: options.source,
+      color_mode: options.colorMode,
+      dpi: String(options.dpi),
+      doc_format: options.docFormat,
+      intent: options.intent,
+      content_type: options.contentType,
+      brightness: String(options.brightness),
+      contrast: String(options.contrast),
+      threshold: String(options.threshold),
+      x_offset: String(options.xOffset),
+      y_offset: String(options.yOffset),
+      width: String(options.width),
+      height: String(options.height),
+      edge_detection: String(options.edgeDetection),
+      multi_page: String(options.multiPage),
+      filename: options.filename.trim(),
+    });
+  }
+
+  /**
+   * Convert a key-value map into a FormData instance.
+   *
+   * @param entries Field map of string or Blob values.
+   * @returns Populated FormData instance.
+   */
+  private createFormData(entries: Record<string, string | Blob>): FormData {
+    const form = new FormData();
+    // Loop invariant: form contains all key-value pairs visited so far.
+    for (const [key, value] of Object.entries(entries)) {
+      form.append(key, value);
+    }
+    return form;
+  }
+
+  /**
+   * Validate an HTTP response and deserialize its JSON body.
+   *
+   * @param response Fetch Response object.
+   * @returns Deserialized JSON payload typed as T.
+   * @throws Error if response.ok is false.
+   */
+  private async parseJsonOrThrow<T>(response: Response): Promise<T> {
+    await this.assertOk(response);
+    return (await response.json()) as T;
+  }
+
+  /**
+   * Assert that an HTTP response has a 2xx status code.
+   *
+   * @param response Fetch Response object.
+   * @throws Error containing backend detail or HTTP status text.
+   */
+  private async assertOk(response: Response): Promise<void> {
+    if (response.ok) return;
+    throw new Error(await this.extractDetail(response));
+  }
+
+  /**
+   * Extract a human-readable error message from a failed HTTP response.
+   *
+   * @param response Failed Fetch Response object.
+   * @returns Backend `detail` string or HTTP status fallback.
+   */
+  private async extractDetail(response: Response): Promise<string> {
+    try {
+      const body = (await response.json()) as { detail?: string };
+      return body.detail || response.statusText;
+    } catch {
+      return response.statusText || `HTTP ${response.status}`;
     }
   }
 }
