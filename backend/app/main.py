@@ -1,7 +1,8 @@
 """Production FastAPI application factory, Web API, SSE stream, and OS-native IPP/eSCL proxy."""
+
+from __future__ import annotations
 import re
 from urllib.parse import quote
-from __future__ import annotations
 
 import asyncio
 import logging
