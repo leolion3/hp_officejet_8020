@@ -68,6 +68,26 @@ class SupplySystemInfo(BaseModel):
     supported_models: dict[str, list[str]] = Field(default_factory=dict)
 
 
+class VirtualInkGauge(BaseModel):
+    """Drop-counter estimated ink level when a cartridge chip is refilled or swapped."""
+
+    estimated_pct: int = Field(ge=0, le=100)
+    remaining_ml: float = Field(ge=0.0)
+    used_ml: float = Field(ge=0.0)
+    capacity_ml: float = Field(gt=0.0)
+    starting_pct: int = Field(ge=0, le=100)
+    drops_used: int = Field(ge=0)
+    nl_per_drop: float = Field(gt=0.0)
+    calibrated_at: str
+
+
+class VirtualInkCalibrateRequest(BaseModel):
+    """Payload to record a cartridge swap or manual starting ink level."""
+
+    capacity_ml: float | None = Field(default=None, gt=0.5, le=250.0)
+    starting_pct: int = Field(default=100, ge=0, le=100)
+
+
 class ConsumableItem(BaseModel):
     """Extended ink cartridge or printhead telemetry merged from LEDM XMLs."""
 
@@ -102,6 +122,7 @@ class ConsumableItem(BaseModel):
     raw_data_hex: str = ""
     is_refilled: bool = False
     is_printhead: bool = False
+    virtual_gauge: VirtualInkGauge | None = None
 
 
 class AlertEntry(BaseModel):

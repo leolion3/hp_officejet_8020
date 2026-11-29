@@ -57,6 +57,22 @@ export interface SupplySystemInfo {
   supported_models: Record<string, string[]>;
 }
 
+export interface VirtualInkGauge {
+  estimated_pct: number;
+  remaining_ml: number;
+  used_ml: number;
+  capacity_ml: number;
+  starting_pct: number;
+  drops_used: number;
+  nl_per_drop: number;
+  calibrated_at: string;
+}
+
+export interface VirtualInkCalibratePayload {
+  capacity_ml?: number;
+  starting_pct: number;
+}
+
 export interface ConsumableItem {
   label: string;
   level: number | null;
@@ -89,6 +105,7 @@ export interface ConsumableItem {
   raw_data_hex: string;
   is_refilled: boolean;
   is_printhead: boolean;
+  virtual_gauge: VirtualInkGauge | null;
 }
 
 export interface AlertEntry {

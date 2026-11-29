@@ -1,0 +1,2288 @@
+
+===== FILE: frontend/src/components/OverviewPanel.tsx =====
+"use client";
+
+import { useState } from "react";
+import { OfficeJetVector } from "@/components/PrinterVectors";
+import type { ConsumableItem, DashboardData } from "@/types/printer";
+
+const INK_THEME: Record<string, { name: string; bar: string; ring: string }> = {
+  C: { name: "Cyan", bar: "bg-cyan-400", ring: "border-cyan-500/30" },
+  M: { name: "Magenta", bar: "bg-pink-500", ring: "border-pink-500/30" },
+  Y: { name: "Yellow", bar: "bg-yellow-400", ring: "border-yellow-500/30" },
+  K: { name: "Black", bar: "bg-slate-300", ring: "border-slate-600/50" },
+};
+
+interface OverviewPanelProps {
+  dashboard: DashboardData;
+  isOnline: boolean;
+  errors: string[];
+  compact?: boolean;
+}
+
+export function OverviewPanel({ dashboard, isOnline, errors, compact = false }: OverviewPanelProps) {
+  const [usePhoto, setUsePhoto] = useState(false);
+  const { device, consumables, status, usage, scanner } = dashboard;
+  const inks = consumables.filter((c) => !c.is_printhead);
+  const printheads = consumables.filter((c) => c.is_printhead);
+  const adfLoaded = !scanner.adf_state.toLowerCase().includes("empty");
+  const ramUsedPct = computeRamPercent(device.memory_available_kb, device.memory_total_kb);
+
+  const topGridClass = compact
+    ? "grid grid-cols-1 gap-4"
+    : "grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-12 gap-5";
+  const metricGridClass = compact
+    ? "grid grid-cols-2 sm:grid-cols-4 gap-2.5"
+    : "grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-3";
+
+  return (
+    <div className="space-y-4">
+      <section className={topGridClass}>
+        {/* Column 1: Hardware Unit */}
+        <div
+          className={`${compact ? "" : "xl:col-span-3"} rounded-2xl border border-slate-800 bg-slate-900/75 p-4 flex flex-col justify-between gap-3`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-widest text-slate-400">
+              Hardware Unit
+            </span>
+            <button
+              type="button"
+              onClick={() => setUsePhoto((prev) => !prev)}
+              className="text-xs text-sky-400 hover:text-sky-300 inline-flex items-center gap-1"
+            >
+              <i className={`fa-solid ${usePhoto ? "fa-vector-square" : "fa-image"}`} />
+              <span>{usePhoto ? "Vector" : "Photo"}</span>
+            </button>
+          </div>
+
+          <div className="flex items-center justify-center py-1">
+            {usePhoto ? (
+              <img
+                src="/api/printer-icon"
+                alt={device.model}
+                onError={() => setUsePhoto(false)}
+                className="max-h-[145px] w-auto object-contain drop-shadow-[0_12px_24px_rgba(0,0,0,0.6)]"
+              />
+            ) : (
+              <OfficeJetVector
+                sku={device.sku}
+                online={isOnline}
+                adfLoaded={adfLoaded}
+                hasAlerts={status.alerts.length > 0}
+              />
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            <HardwareBadge icon="fa-copy" label="Duplex" value={device.duplex_installed ? "Installed" : "None"} />
+            <HardwareBadge
+              icon="fa-moon"
+              label="Quiet"
+              value={device.quiet_mode_enabled ? device.quiet_schedule || "On" : "Off"}
+            />
+            <HardwareBadge icon="fa-barcode" label="Serial" value={device.serial_number || "--"} mono />
+            <HardwareBadge
+              icon="fa-memory"
+              label="RAM"
+              value={ramUsedPct !== null ? `${ramUsedPct}%` : "--"}
+              mono
+            />
+          </div>
+        </div>
+
+        {/* Column 2: Ink Tanks & Printhead */}
+        <div
+          className={`${compact ? "" : "xl:col-span-5"} rounded-2xl border border-slate-800 bg-slate-900/75 p-4 sm:p-5 flex flex-col justify-between`}
+        >
+          <div className="flex items-center justify-between mb-3.5">
+            <h2 className="font-display text-sm font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-2">
+              <i className="fa-solid fa-droplet text-sky-400" />
+              Ink Tanks &amp; Printhead
+            </h2>
+            {usage.total_ink_used_ml !== null && (
+              <span className="font-mono text-xs text-slate-400">
+                Lifetime: {usage.total_ink_used_ml} mL
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {inks.map((item, idx) => (
+              <InkCartridgeCard key={`${item.label}-${idx}`} item={item} />
+            ))}
+          </div>
+
+          {printheads.length > 0 && (
+            <div className="mt-3.5 pt-3 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+              {printheads.map((head, idx) => (
+                <div key={`${head.label}-${idx}`} className="flex items-center gap-2 text-slate-300">
+                  <i className="fa-solid fa-microchip text-emerald-400" />
+                  <span>Printhead ({head.label})</span>
+                  <span className="rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-emerald-300 font-medium">
+                    {head.state.toUpperCase()}
+                  </span>
+                  {head.install_date && (
+                    <span className="font-mono text-slate-500">{head.install_date}</span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Column 3: Active Alerts & State */}
+        <div
+          className={`${compact ? "" : "lg:col-span-2 xl:col-span-4"} rounded-2xl border border-slate-800 bg-slate-900/75 p-4 sm:p-5 flex flex-col justify-between`}
+        >
+          <div>
+            <h2 className="font-display text-sm font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-2 mb-3.5">
+              <i className="fa-solid fa-bell text-amber-400" />
+              Active Alerts &amp; State
+            </h2>
+
+            <div className="flex flex-wrap gap-1.5 mb-3">
+              {status.categories.map((cat) => (
+                <span
+                  key={cat}
+                  className="rounded-full border border-slate-700 bg-slate-800/80 px-2.5 py-0.5 text-xs text-slate-300"
+                >
+                  {humanize(cat)}
+                </span>
+              ))}
+            </div>
+
+            <div className="space-y-2">
+              {status.alerts.length === 0 ? (
+                <p className="text-xs text-emerald-400">No active hardware alerts.</p>
+              ) : (
+                status.alerts.map((alert, idx) => (
+                  <div
+                    key={`${alert.alert_id}-${idx}`}
+                    className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-amber-200 truncate">{humanize(alert.alert_id)}</p>
+                      <p className="text-amber-300/75 mt-0.5 truncate">
+                        {[alert.color, alert.slot ? `Slot ${alert.slot}` : "", alert.error_code]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </p>
+                    </div>
+                    <span className="shrink-0 rounded-md bg-slate-950/60 px-2 py-0.5 font-mono text-[10px] text-amber-300">
+                      {alert.severity}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          {errors.length > 0 && (
+            <div className="mt-3 rounded-xl border border-rose-500/35 bg-rose-500/10 p-3 font-mono text-xs text-rose-300 space-y-1">
+              {errors.map((err) => (
+                <div key={err}>{err}</div>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Full-width 8-tile Telemetry Strip */}
+      <section className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4 sm:p-5">
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="font-display text-sm font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-2">
+            <i className="fa-solid fa-chart-column text-indigo-400" />
+            Lifetime Telemetry
+          </h2>
+          <span className="font-mono text-xs text-slate-400">
+            Scanner: {scanner.scanner_state} · ADF: {scanner.adf_state.replace(/^ScannerAdf/i, "")}
+          </span>
+        </div>
+
+        <div className={metricGridClass}>
+          <MetricTile icon="fa-file-lines" label="Total Pages" value={usage.total_impressions} />
+          <MetricTile icon="fa-palette" label="Color" value={usage.color_impressions} />
+          <MetricTile icon="fa-circle-half-stroke" label="Mono" value={usage.monochrome_impressions} />
+          <MetricTile icon="fa-book-open" label="Duplex" value={usage.duplex_sheets} />
+          <MetricTile icon="fa-expand" label="Total Scans" value={usage.scans} />
+          <MetricTile icon="fa-layer-group" label="ADF Scans" value={usage.adf_scans} />
+          <MetricTile icon="fa-square" label="Flatbed" value={usage.flatbed_scans} />
+          <MetricTile icon="fa-triangle-exclamation" label="Paper Jams" value={usage.jams} />
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function InkCartridgeCard({ item }: { item: ConsumableItem }) {
+  const key = item.label.trim().charAt(0).toUpperCase();
+  const theme = INK_THEME[key] ?? { name: item.label, bar: "bg-sky-400", ring: "border-slate-700" };
+  const pct = item.level ?? 0;
+  const unreported = item.level === null;
+
+  return (
+    <div className={`rounded-xl border ${theme.ring} bg-slate-950/70 p-3`}>
+      <div className="flex items-center justify-between mb-1.5">
+        <div className="flex items-center gap-2">
+          <span className={`h-2.5 w-2.5 rounded-full ${theme.bar}`} />
+          <span className="text-sm font-semibold text-slate-100">{theme.name}</span>
+          {item.product_number && (
+            <span className="font-mono text-[10px] text-slate-500">{item.product_number}</span>
+          )}
+        </div>
+        <span className="font-mono text-sm font-semibold text-white">
+          {unreported ? "N/A" : `${item.level}%`}
+        </span>
+      </div>
+
+      <div className={`h-2 w-full overflow-hidden rounded-full bg-slate-800 ${unreported ? "ink-hatch" : ""}`}>
+        <div className={`h-full rounded-full transition-all duration-300 ${theme.bar}`} style={{ width: `${pct}%` }} />
+      </div>
+
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-400">
+        <span>
+          {humanize(item.state)}
+          {item.raw_level !== null ? ` · Raw ${item.raw_level}%` : ""}
+        </span>
+        <span className="font-mono text-slate-500">
+          {item.capacity_ml ? `${item.capacity_ml} mL` : ""}
+          {item.hp_drops ? ` · ${(item.hp_drops / 1_000_000).toFixed(1)}M` : ""}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function HardwareBadge({
+  icon,
+  label,
+  value,
+  mono,
+}: {
+  icon: string;
+  label: string;
+  value: string;
+  mono?: boolean;
+}) {
+  return (
+    <div className="rounded-xl border border-slate-800 bg-slate-950/70 px-2.5 py-1.5">
+      <div className="text-[10px] uppercase tracking-wider text-slate-500 flex items-center gap-1">
+        <i className={`fa-solid ${icon} text-sky-400/80`} />
+        {label}
+      </div>
+      <div className={`mt-0.5 text-slate-200 truncate ${mono ? "font-mono" : "font-medium"}`}>{value}</div>
+    </div>
+  );
+}
+
+function MetricTile({ icon, label, value }: { icon: string; label: string; value: number | null }) {
+  return (
+    <div className="rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2.5">
+      <div className="flex items-center justify-between text-slate-500 text-[11px] mb-0.5">
+        <span>{label}</span>
+        <i className={`fa-solid ${icon} text-slate-600`} />
+      </div>
+      <div className="font-mono text-base font-bold text-white">
+        {value === null ? "--" : value.toLocaleString()}
+      </div>
+    </div>
+  );
+}
+
+function computeRamPercent(avail: number | null, total: number | null): number | null {
+  if (avail === null || total === null || total <= 0) return null;
+  return Math.round(((total - avail) / total) * 100);
+}
+
+function humanize(token: string): string {
+  const spaced = token.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/HP/g, "HP ");
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1).trim();
+}
+
+===== FILE: frontend/src/components/SystemDetailsPanel.tsx =====
+"use client";
+
+import { useEffect, useState } from "react";
+import type { ConsumableItem, DashboardData, QuietModePayload } from "@/types/printer";
+
+interface SystemDetailsPanelProps {
+  dashboard: DashboardData;
+  quietBusy: boolean;
+  quietFeedback: { ok: boolean; text: string } | null;
+  onSaveQuietMode: (payload: QuietModePayload) => Promise<void>;
+}
+
+export function SystemDetailsPanel({
+  dashboard,
+  quietBusy,
+  quietFeedback,
+  onSaveQuietMode,
+}: SystemDetailsPanelProps) {
+  const { device, supply_system: supply, consumables, usage } = dashboard;
+  const [enabled, setEnabled] = useState(device.quiet_mode_enabled);
+  const [schedEnabled, setSchedEnabled] = useState(device.quiet_schedule_enabled);
+  const [startTime, setStartTime] = useState(device.quiet_start_time || "22:00");
+  const [stopTime, setStopTime] = useState(device.quiet_stop_time || "08:00");
+  const [expandedRaw, setExpandedRaw] = useState<string | null>(null);
+
+  useEffect(() => {
+    setEnabled(device.quiet_mode_enabled);
+    setSchedEnabled(device.quiet_schedule_enabled);
+    setStartTime(device.quiet_start_time || "22:00");
+    setStopTime(device.quiet_stop_time || "08:00");
+  }, [device]);
+
+  const inks = consumables.filter((c) => !c.is_printhead);
+
+  return (
+    <div className="space-y-5">
+      {/* Quiet Mode Control Card */}
+      <section className="rounded-2xl border border-slate-800 bg-slate-900/75 p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <h2 className="font-display text-base font-semibold text-white flex items-center gap-2.5">
+            <i className="fa-solid fa-moon text-indigo-400" />
+            Quiet Print Mode &amp; Schedule
+          </h2>
+          <span className="font-mono text-xs text-slate-400">
+            {usage.quiet_mode_impressions ?? 0} quiet pages printed · Active now:{" "}
+            {device.quiet_schedule_active ? "Yes" : "No"}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
+          <div className="md:col-span-3 flex flex-col gap-1.5">
+            <span className="text-xs text-slate-400">Quiet Print Mode</span>
+            <button
+              type="button"
+              onClick={() => setEnabled((v) => !v)}
+              className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold transition ${
+                enabled
+                  ? "border-indigo-500 bg-indigo-500/20 text-indigo-200"
+                  : "border-slate-700 bg-slate-950 text-slate-400"
+              }`}
+            >
+              {enabled ? "Enabled" : "Disabled"}
+            </button>
+          </div>
+
+          <div className="md:col-span-3 flex flex-col gap-1.5">
+            <span className="text-xs text-slate-400">Scheduled Window</span>
+            <button
+              type="button"
+              disabled={!enabled}
+              onClick={() => setSchedEnabled((v) => !v)}
+              className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold transition disabled:opacity-40 ${
+                schedEnabled && enabled
+                  ? "border-sky-500 bg-sky-500/20 text-sky-200"
+                  : "border-slate-700 bg-slate-950 text-slate-400"
+              }`}
+            >
+              {schedEnabled ? "Scheduled" : "Always On"}
+            </button>
+          </div>
+
+          <label className="md:col-span-2 flex flex-col gap-1.5 text-xs text-slate-400">
+            <span>Start (UTC)</span>
+            <input
+              type="time"
+              value={startTime}
+              disabled={!enabled || !schedEnabled}
+              onChange={(e) => setStartTime(e.target.value)}
+              className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 disabled:opacity-40"
+            />
+          </label>
+
+          <label className="md:col-span-2 flex flex-col gap-1.5 text-xs text-slate-400">
+            <span>Stop (UTC)</span>
+            <input
+              type="time"
+              value={stopTime}
+              disabled={!enabled || !schedEnabled}
+              onChange={(e) => setStopTime(e.target.value)}
+              className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 disabled:opacity-40"
+            />
+          </label>
+
+          <div className="md:col-span-2">
+            <button
+              type="button"
+              disabled={quietBusy}
+              onClick={() =>
+                void onSaveQuietMode({
+                  enabled,
+                  schedule_enabled: schedEnabled,
+                  start_time: startTime,
+                  stop_time: stopTime,
+                })
+              }
+              className="w-full rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 px-4 py-2.5 text-xs font-semibold text-slate-950 transition"
+            >
+              {quietBusy ? "Applying..." : "Apply"}
+            </button>
+          </div>
+        </div>
+
+        {quietFeedback && (
+          <div
+            className={`mt-3 rounded-xl border px-3.5 py-2 font-mono text-xs ${
+              quietFeedback.ok
+                ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
+                : "border-rose-500/35 bg-rose-500/10 text-rose-300"
+            }`}
+          >
+            {quietFeedback.text}
+          </div>
+        )}
+      </section>
+
+      {/* Software & Hardware Specifications */}
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <SpecCard
+          title="Software & Firmware"
+          icon="fa-code-branch"
+          rows={[
+            ["Firmware Build", device.firmware],
+            ["Firmware Date", device.firmware_date || "--"],
+            ["LEDM Schema", `${device.ledm_revision || "--"} (${device.ledm_date || "--"})`],
+            ["OOBE / Admin Lock", `${device.oobe_phase || "--"} · Password ${device.password_set ? "Set" : "Unset"}`],
+            ["Device Clock", device.device_timestamp || "--"],
+            ["Locale / Languages", `${device.region || "--"} (${device.language}) · ${device.available_languages_count} langs`],
+            ["Region Code", `Region ${device.region_id || "--"} (${device.region_attempts_remaining ?? "--"} changes left)`],
+            ["Power Policy", `Save: ${device.power_save_timeout || "--"} · AutoOff: ${device.auto_off_time || "--"}`],
+            ["Deep Sleep", device.deep_sleep_mode || "--"],
+          ]}
+        />
+
+        <SpecCard
+          title="Hardware & Memory"
+          icon="fa-microchip"
+          rows={[
+            ["Model / SKU", `${device.model} · SKU ${device.sku || "--"}`],
+            ["Product / Service ID", `${device.product_number || "--"} · Service ${device.service_id || "--"}`],
+            ["Serial Number", device.serial_number || "--"],
+            ["Derivative", `${device.derivative_number || "--"} (${device.derivative_status || "--"})`],
+            ["Manufactured", `${device.manufacturer_date || "--"} · Series ${device.woobe_series_id || "--"}`],
+            ["UUID", device.uuid || "--"],
+            ["System Memory", formatMem(device.memory_available_kb, device.memory_total_kb)],
+            ["DIMM RAM / ROM", `${formatKb(device.ram_capacity_kb)} RAM · ${formatKb(device.rom_capacity_kb)} ROM`],
+            ["Modules", `Duplex: ${device.duplex_installed ? device.duplex_binding : "None"} · Fax: ${device.fax_installed ? "Yes" : "No"}`],
+            ["Control Panel", `${device.display_type || "--"} · Contrast ${device.display_contrast ?? "--"} · ${device.control_panel_access || "--"}`],
+          ]}
+        />
+      </section>
+
+      {/* Extended Cartridge Inspector */}
+      <section className="rounded-2xl border border-slate-800 bg-slate-900/75 p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+          <h2 className="font-display text-base font-semibold text-white flex items-center gap-2.5">
+            <i className="fa-solid fa-vials text-sky-400" />
+            Extended Cartridge &amp; Chip Telemetry
+          </h2>
+          <div className="flex flex-wrap gap-2 font-mono text-[11px] text-slate-400">
+            <span>Chip Info: {supply.chip_info_mode || "--"}</span>
+            <span>· Anti-Theft: {supply.anti_theft_mode || "--"}</span>
+            <span>· Alignment: {supply.alignment_mode || "--"}</span>
+            <span>· IK: {supply.ik_code || "--"}</span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {inks.map((item) => (
+            <ExtendedCartridgeCard
+              key={`${item.station}-${item.label}`}
+              item={item}
+              supported={supply.supported_models[item.label] || []}
+              showRaw={expandedRaw === item.station}
+              onToggleRaw={() =>
+                setExpandedRaw((cur) => (cur === item.station ? null : item.station))
+              }
+            />
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function SpecCard({
+  title,
+  icon,
+  rows,
+}: {
+  title: string;
+  icon: string;
+  rows: Array<[string, string]>;
+}) {
+  return (
+    <div className="rounded-2xl border border-slate-800 bg-slate-900/75 p-5">
+      <h2 className="font-display text-sm font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-2 mb-3.5">
+        <i className={`fa-solid ${icon} text-sky-400`} />
+        {title}
+      </h2>
+      <dl className="divide-y divide-slate-800/80 text-xs">
+        {rows.map(([label, value]) => (
+          <div key={label} className="py-2 flex items-center justify-between gap-4">
+            <dt className="text-slate-400 shrink-0">{label}</dt>
+            <dd className="font-mono text-slate-100 text-right truncate" title={value}>
+              {value}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
+function ExtendedCartridgeCard({
+  item,
+  supported,
+  showRaw,
+  onToggleRaw,
+}: {
+  item: ConsumableItem;
+  supported: string[];
+  showRaw: boolean;
+  onToggleRaw: () => void;
+}) {
+  const details: Array<[string, string]> = [
+    ["Slot / Model", `Slot ${item.station} · ${item.product_number || "--"} (${item.family_name || "--"})`],
+    ["Serial / Region", `${item.serial_number || "--"} · Region ${item.region_id || "--"}`],
+    ["Manufacturer", `${item.manufacturer || "--"} (${item.manufacture_date || "--"})`],
+    ["Installed / Used", `${item.install_date || "--"} · Last ${item.last_used_date || "--"}`],
+    ["Capacity / Level", `${item.capacity_ml ?? "--"} mL · Reported ${item.level ?? "N/A"}% · Raw ${item.raw_level ?? "N/A"}%`],
+    ["Drops (Print / Svc)", `${fmtNum(item.hp_drops)} / ${fmtNum(item.service_drops)}`],
+    ["Primes (Tot / L0-2)", `${fmtNum(item.prime_events)} (${item.prime_l0 ?? "-"}/${item.prime_l1 ?? "-"}/${item.prime_l2 ?? "-"})`],
+    ["Slot History", `${item.cumulative_count ?? "--"} carts · ${item.cumulative_used_ml ?? "--"} mL · Alerts ${item.post_ink_alerts ?? 0}`],
+    ["Status Bits", item.status_bits || "--"],
+    ["Unique ID", item.unique_id || "--"],
+  ];
+
+  return (
+    <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-4">
+      <div className="flex items-center justify-between gap-2 mb-3">
+        <div className="flex items-center gap-2">
+          <span className="font-display text-sm font-bold text-white">Cartridge {item.label}</span>
+          <span className="rounded-md bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-sky-300">
+            {item.state}
+          </span>
+          {item.is_refilled && (
+            <span className="rounded-md bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] text-amber-300">
+              Refilled
+            </span>
+          )}
+        </div>
+        {supported.length > 0 && (
+          <span className="font-mono text-[10px] text-slate-500">Fits: {supported.join(", ")}</span>
+        )}
+      </div>
+
+      <dl className="divide-y divide-slate-800/60 text-[11px]">
+        {details.map(([k, v]) => (
+          <div key={k} className="py-1.5 flex items-center justify-between gap-3">
+            <dt className="text-slate-500 shrink-0">{k}</dt>
+            <dd className="font-mono text-slate-200 text-right truncate" title={v}>
+              {v}
+            </dd>
+          </div>
+        ))}
+      </dl>
+
+      {item.raw_data_hex && (
+        <div className="mt-3 pt-2.5 border-t border-slate-800">
+          <button
+            type="button"
+            onClick={onToggleRaw}
+            className="text-[11px] text-sky-400 hover:text-sky-300 font-mono"
+          >
+            {showRaw ? "Hide Raw Chip Hex" : "Inspect Raw Chip Hex"}
+          </button>
+          {showRaw && (
+            <pre className="mt-2 max-h-28 overflow-auto rounded-lg bg-black/60 p-2 font-mono text-[10px] text-slate-400 break-all whitespace-pre-wrap">
+              {item.raw_data_hex}
+            </pre>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function fmtNum(val: number | null): string {
+  return val === null ? "--" : val.toLocaleString();
+}
+
+function formatKb(kb: number | null): string {
+  return kb === null ? "--" : `${(kb / 1024).toFixed(1)} MB`;
+}
+
+function formatMem(avail: number | null, total: number | null): string {
+  if (avail === null || total === null) return "--";
+  const used = total - avail;
+  return `${(used / 1024).toFixed(1)} / ${(total / 1024).toFixed(0)} MB (${Math.round((used / total) * 100)}%)`;
+}
+
+===== FILE: frontend/src/app/page.tsx =====
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { ConnectDevicesCard } from "@/components/ConnectDevicesCard";
+import { LiveStatusBar } from "@/components/LiveStatusBar";
+import { LogsJobsPanel } from "@/components/LogsJobsPanel";
+import { MaintenancePanel } from "@/components/MaintenancePanel";
+import { NetworkSecurityPanel } from "@/components/NetworkSecurityPanel";
+import { OverviewPanel } from "@/components/OverviewPanel";
+import { PrintDialogCard } from "@/components/PrintDialogCard";
+import { RawInspectorCard } from "@/components/RawInspectorCard";
+import { ScanStudioCard } from "@/components/ScanStudioCard";
+import { SystemDetailsPanel } from "@/components/SystemDetailsPanel";
+import { TAB_META, TopBar, type WorkspaceTab } from "@/components/TopBar";
+import { controlApi } from "@/lib/controlApi";
+import { printerApi } from "@/lib/printerApi";
+import type { ControlSnapshot } from "@/types/control";
+import type { DashboardData, LiveStatusData, QuietModePayload } from "@/types/printer";
+
+const MAX_SPLIT_TABS = 3;
+
+const INITIAL_DASHBOARD: DashboardData = {
+  printer_url: "Connecting...",
+  fetched_at: "",
+  device: {
+    model: "HP OfficeJet Pro",
+    sku: "",
+    firmware: "Unknown",
+    firmware_date: "",
+    firmware_download_id: "",
+    ledm_revision: "",
+    ledm_date: "",
+    serial_number: "",
+    product_number: "",
+    service_id: "",
+    derivative_number: "",
+    derivative_status: "",
+    woobe_series_id: "",
+    manufacturer_date: "",
+    hostname: "",
+    uuid: "",
+    region: "",
+    region_id: "",
+    region_attempts_remaining: null,
+    language: "",
+    available_languages_count: 0,
+    password_set: false,
+    oobe_phase: "",
+    device_timestamp: "",
+    duplex_installed: true,
+    duplex_binding: "",
+    fax_installed: false,
+    display_type: "",
+    display_contrast: null,
+    control_panel_access: "",
+    power_save: "",
+    power_save_timeout: "",
+    auto_off_time: "",
+    deep_sleep_mode: "",
+    quiet_mode_enabled: false,
+    quiet_schedule_enabled: false,
+    quiet_schedule_active: false,
+    quiet_start_time: "22:00",
+    quiet_stop_time: "08:00",
+    quiet_schedule: "",
+    memory_available_kb: null,
+    memory_total_kb: null,
+    ram_capacity_kb: null,
+    rom_capacity_kb: null,
+  },
+  supply_system: {
+    alignment_mode: "",
+    chip_info_mode: "",
+    slot_direction: "",
+    ik_code: "",
+    single_cartridge_mode: "",
+    store_usage_data: "",
+    anti_theft_mode: "",
+    subscription_level: null,
+    supported_models: {},
+  },
+  status: { categories: [], alerts: [] },
+  consumables: [],
+  usage: {
+    total_impressions: null,
+    monochrome_impressions: null,
+    color_impressions: null,
+    simplex_sheets: null,
+    duplex_sheets: null,
+    scans: null,
+    adf_scans: null,
+    flatbed_scans: null,
+    jams: null,
+    mispicks: null,
+    total_ink_used_ml: null,
+    quiet_mode_impressions: null,
+  },
+  scanner: { scanner_state: "Unknown", adf_state: "Unknown", recent_jobs: [] },
+  capabilities: {
+    version: "2.63",
+    platen: {
+      max_width: 2550,
+      max_height: 3550,
+      resolutions: [75, 100, 150, 200, 300, 400, 600, 1200],
+      color_modes: ["RGB24", "Grayscale8", "BlackAndWhite1"],
+      intents: ["Document", "Photo", "Preview", "TextAndGraphic"],
+      content_types: ["TextAndPhoto", "Text", "Photo"],
+      formats: ["application/pdf", "image/jpeg"],
+      edge_detection: [],
+      feeder_capacity: null,
+    },
+    adf: {
+      max_width: 2550,
+      max_height: 4200,
+      resolutions: [75, 100, 150, 200, 300],
+      color_modes: ["RGB24", "Grayscale8", "BlackAndWhite1"],
+      intents: ["Document", "Photo", "Preview", "TextAndGraphic"],
+      content_types: ["TextAndPhoto", "Text", "Photo"],
+      formats: ["application/pdf", "image/jpeg"],
+      edge_detection: ["BottomEdge"],
+      feeder_capacity: 35,
+    },
+    brightness: { min: 0, max: 2000, normal: 1000 },
+    contrast: { min: 0, max: 2000, normal: 1000 },
+    threshold: { min: 0, max: 255, normal: 128 },
+  },
+  raw_snapshots: {},
+  errors: [],
+};
+
+export default function HomePage() {
+  const [dashboard, setDashboard] = useState<DashboardData>(INITIAL_DASHBOARD);
+  const [controlSnapshot, setControlSnapshot] = useState<ControlSnapshot | null>(null);
+  const [liveStatus, setLiveStatus] = useState<LiveStatusData | null>(null);
+  const [sseConnected, setSseConnected] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState("");
+  const [pollSec, setPollSec] = useState(30);
+  const [activeTabs, setActiveTabs] = useState<WorkspaceTab[]>(["overview"]);
+  const [multiTabMode, setMultiTabMode] = useState(false);
+  const [quietBusy, setQuietBusy] = useState(false);
+  const [quietFeedback, setQuietFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const syncAll = useCallback(async () => {
+    setLoading(true);
+    setFetchError("");
+    try {
+      const [dash, ctrl] = await Promise.all([
+        printerApi.getDashboard(),
+        controlApi.getSnapshot(),
+      ]);
+      setDashboard(dash);
+      setControlSnapshot(ctrl);
+    } catch (error) {
+      setFetchError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void syncAll();
+  }, [syncAll]);
+
+  useEffect(() => {
+    return printerApi.subscribeLiveStatus(setLiveStatus, setSseConnected);
+  }, []);
+
+  useEffect(() => {
+    if (pollSec <= 0) return;
+    const timer = setInterval(() => void syncAll(), pollSec * 1000);
+    return () => clearInterval(timer);
+  }, [pollSec, syncAll]);
+
+  function handleSelectTab(tab: WorkspaceTab, additive: boolean) {
+    if (!additive) {
+      setActiveTabs([tab]);
+      return;
+    }
+    setActiveTabs((prev) => toggleMultiTab(prev, tab));
+  }
+
+  function handleToggleMultiTab() {
+    setMultiTabMode((prev) => {
+      const next = !prev;
+      if (!next) {
+        setActiveTabs((cur) => [cur[0] ?? "overview"]);
+      } else {
+        setActiveTabs((cur) => (cur.length === 1 ? addDefaultCompanionTab(cur[0]) : cur));
+      }
+      return next;
+    });
+  }
+
+  function closePane(tab: WorkspaceTab) {
+    setActiveTabs((prev) => {
+      const remaining = prev.filter((t) => t !== tab);
+      if (remaining.length <= 1) setMultiTabMode(false);
+      return remaining.length > 0 ? remaining : ["overview"];
+    });
+  }
+
+  async function saveQuietMode(payload: QuietModePayload) {
+    setQuietBusy(true);
+    setQuietFeedback(null);
+    try {
+      const updatedDevice = await printerApi.updateQuietMode(payload);
+      setDashboard((prev) => ({ ...prev, device: updatedDevice }));
+      setQuietFeedback({
+        ok: true,
+        text: `Quiet Mode ${updatedDevice.quiet_mode_enabled ? "enabled" : "disabled"} on printer.`,
+      });
+    } catch (error) {
+      setQuietFeedback({
+        ok: false,
+        text: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setQuietBusy(false);
+    }
+  }
+
+  function quickToggleQuiet() {
+    const dev = dashboard.device;
+    void saveQuietMode({
+      enabled: !dev.quiet_mode_enabled,
+      schedule_enabled: dev.quiet_schedule_enabled,
+      start_time: dev.quiet_start_time || "22:00",
+      stop_time: dev.quiet_stop_time || "08:00",
+    });
+  }
+
+  const errors = fetchError ? [fetchError, ...dashboard.errors] : dashboard.errors;
+  const snapshotCount = Object.keys(dashboard.raw_snapshots).length;
+  const isMultiPane = activeTabs.length > 1;
+  const mainGridClass = resolveWorkspaceGrid(activeTabs.length);
+
+  function renderTabContent(tab: WorkspaceTab) {
+    switch (tab) {
+      case "overview":
+        return (
+          <OverviewPanel
+            dashboard={dashboard}
+            isOnline={!fetchError && snapshotCount > 0}
+            errors={errors}
+            compact={isMultiPane}
+          />
+        );
+      case "system":
+        return (
+          <SystemDetailsPanel
+            dashboard={dashboard}
+            quietBusy={quietBusy}
+            quietFeedback={quietFeedback}
+            onSaveQuietMode={saveQuietMode}
+          />
+        );
+      case "maintenance":
+        return controlSnapshot ? (
+          <MaintenancePanel api={controlApi} snapshot={controlSnapshot} onRefresh={syncAll} />
+        ) : (
+          <LoadingPane />
+        );
+      case "network":
+        return controlSnapshot ? (
+          <NetworkSecurityPanel api={controlApi} snapshot={controlSnapshot} onRefresh={syncAll} />
+        ) : (
+          <LoadingPane />
+        );
+      case "logs":
+        return controlSnapshot ? (
+          <LogsJobsPanel api={controlApi} snapshot={controlSnapshot} onRefresh={syncAll} />
+        ) : (
+          <LoadingPane />
+        );
+      case "print":
+        return <PrintDialogCard api={printerApi} duplexInstalled={dashboard.device.duplex_installed} />;
+      case "scan":
+        return (
+          <ScanStudioCard
+            api={printerApi}
+            capabilities={dashboard.capabilities}
+            adfState={liveStatus?.adf_state || dashboard.scanner.adf_state}
+            recentJobs={dashboard.scanner.recent_jobs}
+          />
+        );
+      case "connect":
+        return <ConnectDevicesCard model={dashboard.device.model} />;
+      case "inspector":
+        return <RawInspectorCard api={printerApi} rawSnapshots={dashboard.raw_snapshots} />;
+    }
+  }
+
+  return (
+    <div className="mx-auto max-w-[1720px] px-4 py-5 sm:px-6">
+      <TopBar
+        device={dashboard.device}
+        printerUrl={dashboard.printer_url}
+        fetchedAt={dashboard.fetched_at}
+        isOnline={!fetchError && snapshotCount > 0}
+        loading={loading}
+        pollSec={pollSec}
+        activeTabs={activeTabs}
+        multiTabMode={multiTabMode}
+        alertCount={dashboard.status.alerts.length}
+        snapshotCount={snapshotCount}
+        onPollChange={setPollSec}
+        onRefresh={syncAll}
+        onSelectTab={handleSelectTab}
+        onToggleMultiTab={handleToggleMultiTab}
+      />
+
+      <LiveStatusBar
+        live={liveStatus}
+        connected={sseConnected}
+        device={dashboard.device}
+        quietBusy={quietBusy}
+        onQuickToggleQuiet={quickToggleQuiet}
+      />
+
+      <main className={mainGridClass}>
+        {activeTabs.map((tab) => (
+          <div key={tab} className="min-w-0">
+            {isMultiPane && (
+              <div className="mb-2 flex items-center justify-between px-1 text-xs text-slate-400">
+                <span className="inline-flex items-center gap-1.5 font-display font-semibold text-slate-300">
+                  <i className={`fa-solid ${TAB_META[tab].icon} text-sky-400 text-[11px]`} />
+                  {TAB_META[tab].label}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => closePane(tab)}
+                  className="rounded-md px-1.5 py-0.5 text-slate-500 hover:bg-slate-800 hover:text-slate-200"
+                  title="Close pane"
+                >
+                  <i className="fa-solid fa-xmark" />
+                </button>
+              </div>
+            )}
+            {renderTabContent(tab)}
+          </div>
+        ))}
+      </main>
+    </div>
+  );
+}
+
+function toggleMultiTab(current: WorkspaceTab[], target: WorkspaceTab): WorkspaceTab[] {
+  if (current.includes(target)) {
+    return current.length > 1 ? current.filter((t) => t !== target) : current;
+  }
+  const next = [...current, target];
+  return next.length > MAX_SPLIT_TABS ? next.slice(next.length - MAX_SPLIT_TABS) : next;
+}
+
+function addDefaultCompanionTab(primary: WorkspaceTab): WorkspaceTab[] {
+  if (primary === "print") return ["print", "scan"];
+  if (primary === "scan") return ["print", "scan"];
+  return [primary, "print"];
+}
+
+function resolveWorkspaceGrid(count: number): string {
+  if (count >= 3) return "grid grid-cols-1 xl:grid-cols-2 2xl:grid-cols-3 gap-5 items-start";
+  if (count === 2) return "grid grid-cols-1 xl:grid-cols-2 gap-5 items-start";
+  return "grid grid-cols-1";
+}
+
+function LoadingPane() {
+  return (
+    <div className="rounded-2xl border border-slate-800 bg-slate-900/75 p-6 font-mono text-xs text-slate-400">
+      Syncing printer control plane...
+    </div>
+  );
+}
+
+===== FILE: backend/app/config.py =====
+"""Environment-driven settings for the HP printer gateway."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class PrinterSettings(BaseSettings):
+    """Validated runtime configuration loaded from environment variables."""
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    printer_host: str = Field(default="192.168.4.217")
+    printer_scheme: Literal["http", "https"] = Field(default="https")
+    printer_port: int = Field(default=443, ge=1, le=65535)
+    printer_escl_port: int = Field(default=443, ge=1, le=65535)
+    printer_ipp_scheme: Literal["http", "https"] = Field(default="http")
+    printer_ipp_port: int = Field(default=631, ge=1, le=65535)
+    printer_username: str = Field(default="admin")
+    printer_password: SecretStr | None = Field(default=None)
+    printer_auth_mode: Literal["auto", "basic", "digest"] = Field(default="auto")
+    printer_verify_tls: bool = Field(default=False)
+    printer_ca_bundle: str | None = Field(default=None)
+    printer_max_concurrency: int = Field(default=2, ge=1, le=16)
+    printer_max_connections: int = Field(default=10, ge=2, le=100)
+    default_timeout_sec: float = Field(default=10.0, gt=0.0)
+    scan_timeout_sec: float = Field(default=150.0, gt=0.0)
+    print_timeout_sec: float = Field(default=45.0, gt=0.0)
+    max_upload_bytes: int = Field(default=50 * 1024 * 1024, ge=1024)
+    log_level: str = Field(default="INFO")
+
+    @property
+    def base_url(self) -> str:
+        """Return base HTTP/HTTPS URL for LEDM endpoints."""
+        return f"{self.printer_scheme}://{self.printer_host}:{self.printer_port}"
+
+    @property
+    def escl_base_url(self) -> str:
+        """Return base HTTP/HTTPS URL for eSCL scanner endpoints."""
+        return f"{self.printer_scheme}://{self.printer_host}:{self.printer_escl_port}"
+
+    @property
+    def ipp_url(self) -> str:
+        """Return IPP/IPPS target URL for direct Print-Job submission."""
+        return f"{self.printer_ipp_scheme}://{self.printer_host}:{self.printer_ipp_port}/ipp/print"
+
+    @property
+    def has_credentials(self) -> bool:
+        """Return True when a non-empty printer password is configured."""
+        return bool(self.printer_password and self.printer_password.get_secret_value())
+
+
+def load_settings() -> PrinterSettings:
+    """Instantiate and validate application settings from environment variables.
+
+    Hoare Triple:
+        {P}: Process environment variables satisfy PrinterSettings constraints.
+        C:   Construct PrinterSettings via Pydantic validation.
+        {Q}: Returns an immutable, validated PrinterSettings instance.
+    """
+    return PrinterSettings()
+
+===== FILE: docker-compose.yml =====
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: hp-webui-api
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PRINTER_HOST: "${PRINTER_HOST}"
+      PRINTER_SCHEME: "${PRINTER_SCHEME:-https}"
+      PRINTER_PORT: "${PRINTER_PORT:-443}"
+      PRINTER_ESCL_PORT: "${PRINTER_ESCL_PORT:-443}"
+      PRINTER_IPP_SCHEME: "${PRINTER_IPP_SCHEME:-http}"
+      PRINTER_IPP_PORT: "${PRINTER_IPP_PORT:-631}"
+      PRINTER_USERNAME: "${PRINTER_USERNAME:-admin}"
+      PRINTER_PASSWORD: "${PRINTER_PASSWORD:-}"
+      PRINTER_AUTH_MODE: "${PRINTER_AUTH_MODE:-auto}"
+      PRINTER_VERIFY_TLS: "false"
+      PRINTER_MAX_CONCURRENCY: "2"
+      PRINTER_MAX_CONNECTIONS: "10"
+      LOG_LEVEL: "INFO"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health/live', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    networks:
+      - hp_internal
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: hp-webui-nginx
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      - "${IPP_PORT:-631}:631"
+    environment:
+      TLS_CERT_DIR: "/etc/nginx/certs"
+      TLS_CN: "${TLS_CN:-hp-webui.local}"
+      TLS_SAN: "${TLS_SAN:-DNS:hp-webui.local,DNS:localhost,IP:127.0.0.1}"
+      TLS_DAYS: "${TLS_DAYS:-825}"
+    volumes:
+      - hp_certs:/etc/nginx/certs
+    networks:
+      - hp_internal
+
+networks:
+  hp_internal:
+    driver: bridge
+
+volumes:
+  hp_certs:
+
+===== CONSUMABLE_CONFIG (/DevMgmt/ConsumableConfigDyn.xml) [HTTP 200] =====
+<?xml version="1.0" encoding="UTF-8" ?> 
+                               <!-- THIS DATA SUBJECT TO DISCLAIMER(S) INCLUDED WITH THE PRODUCT OF ORIGIN. --> 
+<ccdyn:ConsumableConfigDyn xsi:schemaLocation="http://www.hp.com/schemas/imaging/con/ledm/consumableconfigdyn/2007/11/19 ../schemas/ConsumableConfigDyn.xsd                          http://www.hp.com/schemas/imaging/con/dictionaries/1.0/ ../schemas/dd/DataDictionaryMasterLEDM.xsd" xmlns:dd="http://www.hp.com/schemas/imaging/con/dictionaries/1.0/" xmlns:dd2="http://www.hp.com/schemas/imaging/con/dictionaries/2008/10/10" xmlns:ccdyn="http://www.hp.com/schemas/imaging/con/ledm/consumableconfigdyn/2007/11/19" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+	<dd:Version>
+		<dd:Revision>SVN-IPG-LEDM.290</dd:Revision>
+		<dd:Date>2010-06-02</dd:Date>
+	</dd:Version>
+	<ccdyn:ProductConsumableInfo>
+		<dd:NumOfUserReplaceableConsumables>4</dd:NumOfUserReplaceableConsumables>
+		<dd:NumOfNonUserReplaceableConsumables>1</dd:NumOfNonUserReplaceableConsumables>
+		<dd:AlignmentMode>semiAutomatic</dd:AlignmentMode>
+		<ccdyn:CartridgeChipInfo>disabled</ccdyn:CartridgeChipInfo>
+		<ccdyn:SupportedConsumables>
+			<ccdyn:SupportedConsumable>
+				<dd:ConsumableTypeEnum>ink</dd:ConsumableTypeEnum>
+				<dd:ConsumableLabelCode>M</dd:ConsumableLabelCode>
+				<ccdyn:SupportedConsumableInfo>
+					<dd:ConsumableSelectibilityNumber>912XL</dd:ConsumableSelectibilityNumber>
+					<dd:ConsumableUsageType>highVolume</dd:ConsumableUsageType>
+				</ccdyn:SupportedConsumableInfo>
+				<ccdyn:SupportedConsumableInfo>
+					<dd:ConsumableSelectibilityNumber>912</dd:ConsumableSelectibilityNumber>
+					<dd:ConsumableUsageType>everyday</dd:ConsumableUsageType>
+				</ccdyn:SupportedConsumableInfo>
+			</ccdyn:SupportedConsumable>
+			<ccdyn:SupportedConsumable>
+				<dd:ConsumableTypeEnum>ink</dd:ConsumableTypeEnum>
+				<dd:ConsumableLabelCode>C</dd:ConsumableLabelCode>
+				<ccdyn:SupportedConsumableInfo>
+					<dd:ConsumableSelectibilityNumber>912XL</dd:ConsumableSelectibilityNumber>
+					<dd:ConsumableUsageType>highVolume</dd:ConsumableUsageType>
+				</ccdyn:SupportedConsumableInfo>
+				<ccdyn:SupportedConsumableInfo>
+					<dd:ConsumableSelectibilityNumber>912</dd:ConsumableSelectibilityNumber>
+					<dd:ConsumableUsageType>everyday</dd:ConsumableUsageType>
+				</ccdyn:SupportedConsumableInfo>
+			</ccdyn:SupportedConsumable>
+			<ccdyn:SupportedConsumable>
+				<dd:ConsumableTypeEnum>ink</dd:ConsumableTypeEnum>
+				<dd:ConsumableLabelCode>Y</dd:ConsumableLabelCode>
+				<ccdyn:SupportedConsumableInfo>
+					<dd:ConsumableSelectibilityNumber>912XL</dd:ConsumableSelectibilityNumber>
+					<dd:ConsumableUsageType>highVolume</dd:ConsumableUsageType>
+				</ccdyn:SupportedConsumableInfo>
+				<ccdyn:SupportedConsumableInfo>
+					<dd:ConsumableSelectibilityNumber>912</dd:ConsumableSelectibilityNumber>
+					<dd:ConsumableUsageType>everyday</dd:ConsumableUsageType>
+				</ccdyn:SupportedConsumableInfo>
+			</ccdyn:SupportedConsumable>
+			<ccdyn:SupportedConsumable>
+				<dd:ConsumableTypeEnum>ink</dd:ConsumableTypeEnum>
+				<dd:ConsumableLabelCode>K</dd:ConsumableLabelCode>
+				<ccdyn:SupportedConsumableInfo>
+					<dd:ConsumableSelectibilityNumber>912XL</dd:ConsumableSelectibilityNumber>
+					<dd:ConsumableUsageType>highVolume</dd:ConsumableUsageType>
+				</ccdyn:SupportedConsumableInfo>
+				<ccdyn:SupportedConsumableInfo>
+					<dd:ConsumableSelectibilityNumber>912</dd:ConsumableSelectibilityNumber>
+					<dd:ConsumableUsageType>everyday</dd:ConsumableUsageType>
+				</ccdyn:SupportedConsumableInfo>
+				<ccdyn:SupportedConsumableInfo>
+					<dd:ConsumableSelectibilityNumber>917XL</dd:ConsumableSelectibilityNumber>
+					<dd:ConsumableUsageType>highVolume</dd:ConsumableUsageType>
+				</ccdyn:SupportedConsumableInfo>
+			</ccdyn:SupportedConsumable>
+		</ccdyn:SupportedConsumables>
+		<dd:ConsumableSlotDirection>leftToRight</dd:ConsumableSlotDirection>
+		<dd:IK>436</dd:IK>
+		<ccdyn:SingleCartridgeMode>disabled</ccdyn:SingleCartridgeMode>
+		<dd:StoreUsageData>disabled</dd:StoreUsageData>
+		<dd:AntiTheftMode>disabled</dd:AntiTheftMode>
+		<ccdyn:MarkingAgentSubscriptionLevel>0</ccdyn:MarkingAgentSubscriptionLevel>
+	</ccdyn:ProductConsumableInfo>
+	<ccdyn:ConsumableInfo>
+		<dd:ConsumableContentType>markingAgent</dd:ConsumableContentType>
+		<dd:ConsumableFamilyName>MARLEY</dd:ConsumableFamilyName>
+		<dd2:ConsumableID>0080290087691BCB</dd2:ConsumableID>
+		<dd:ConsumableLabelCode>CMYK</dd:ConsumableLabelCode>
+		<dd:ConsumableLifeState>
+			<dd:ConsumableState>ok</dd:ConsumableState>
+			<dd:Brand>HP</dd:Brand>
+		</dd:ConsumableLifeState>
+		<dd:ConsumableReplaceabilityType>notReplaceable</dd:ConsumableReplaceabilityType>
+		<dd:ConsumableStation>0</dd:ConsumableStation>
+		<dd:ConsumableTypeEnum>printhead</dd:ConsumableTypeEnum>
+		<dd:Installation>
+			<dd:Date>2021-08-06</dd:Date>
+		</dd:Installation>
+		<ccdyn:ConsumablePersistentState>
+			<dd:ConsumableLabelCode>CMYK</dd:ConsumableLabelCode>
+			<dd:PersistentMarkerState>nonHP</dd:PersistentMarkerState>
+		</ccdyn:ConsumablePersistentState>
+		<ccdyn:ServiceCode></ccdyn:ServiceCode>
+	</ccdyn:ConsumableInfo>
+	<ccdyn:ConsumableInfo>
+		<dd:Capacity>
+			<dd:MaxCapacity>113</dd:MaxCapacity>
+			<dd:Unit>tenthsOfMilliliters</dd:Unit>
+		</dd:Capacity>
+		<ccdyn:ConsumableSubBrand>officejet</ccdyn:ConsumableSubBrand>
+		<ccdyn:ConsumableSegmentClass>class0</ccdyn:ConsumableSegmentClass>
+		<dd:ConsumableAcceptibilityUpgradability>notSupported</dd:ConsumableAcceptibilityUpgradability>
+		<dd:ConsumableContentType>markingAgent</dd:ConsumableContentType>
+		<dd:ConsumableFamilyName>PROHAN</dd:ConsumableFamilyName>
+		<dd:ConsumableKeyingDescriptor>large</dd:ConsumableKeyingDescriptor>
+		<dd:ConsumableLabelCode>M</dd:ConsumableLabelCode>
+		<dd:ConsumableLastUsedDate>2026-11-26</dd:ConsumableLastUsedDate>
+		<dd:ConsumableLifeState>
+			<dd:ConsumableState>refilledColor</dd:ConsumableState>
+			<dd:Brand>approvedOEM</dd:Brand>
+			<dd:IsRefilled>true</dd:IsRefilled>
+			<dd:IsSETUP>false</dd:IsSETUP>
+			<dd:IsSubscription>false</dd:IsSubscription>
+			<dd:IsTrial>false</dd:IsTrial>
+		</dd:ConsumableLifeState>
+		<dd:ConsumableLevelMessagingStyle>dropCount</dd:ConsumableLevelMessagingStyle>
+		<ccdyn:ConsumableLowUseAlgorithm>everyday3</ccdyn:ConsumableLowUseAlgorithm>
+		<dd:ConsumableReplaceabilityType>userReplaceable</dd:ConsumableReplaceabilityType>
+		<dd:ConsumableSelectibilityNumber>912XL</dd:ConsumableSelectibilityNumber>
+		<dd:ConsumableStation>1</dd:ConsumableStation>
+		<dd:ConsumableTypeEnum>ink</dd:ConsumableTypeEnum>
+		<dd:Installation>
+			<dd:Date>2023-10-22</dd:Date>
+		</dd:Installation>
+		<dd:Manufacturer>
+			<dd:Name>NonHP</dd:Name>
+			<dd:Date>2023-08-20</dd:Date>
+		</dd:Manufacturer>
+		<dd:SerialNumber>907295598</dd:SerialNumber>
+		<dd:RegionalCartridge>
+			<dd:RegionIdentifier>4</dd:RegionIdentifier>
+		</dd:RegionalCartridge>
+		<dd:ConsumableManufacturingSignature>020101f112c05d65d52a3b4e70b8ebe4df48b736b4a494377a64e979428d6a7c664407a25909b7fe51a5c04cf60177123fe8fe747274012e608bc05df4931a4c835297557e7f89df5c387d8946d6f5bc701f68659e</dd:ConsumableManufacturingSignature>
+		<dd:ConsumableModelID>1</dd:ConsumableModelID>
+		<dd:ConsumableFamilyID>37</dd:ConsumableFamilyID>
+		<dd:ConsumableTypeID>1</dd:ConsumableTypeID>
+		<dd:ConsumableIcon>
+			<dd:Shape>Circle</dd:Shape>
+			<dd:Rotation>rotateZero</dd:Rotation>
+			<dd:FillColor>
+				<dd:Red>255</dd:Red>
+				<dd:Green>0</dd:Green>
+				<dd:Blue>255</dd:Blue>
+			</dd:FillColor>
+			<dd:OutlineColor>
+				<dd:Red>255</dd:Red>
+				<dd:Green>0</dd:Green>
+				<dd:Blue>255</dd:Blue>
+			</dd:OutlineColor>
+			<dd:BackGroundColor>
+				<dd:Red>255</dd:Red>
+				<dd:Green>255</dd:Green>
+				<dd:Blue>255</dd:Blue>
+			</dd:BackGroundColor>
+			<dd:RGBTextColor>
+				<dd:Red>255</dd:Red>
+				<dd:Green>255</dd:Green>
+				<dd:Blue>255</dd:Blue>
+			</dd:RGBTextColor>
+			<dd:Label>M</dd:Label>
+		</dd:ConsumableIcon>
+		<ccdyn:ConsumableUniqueID>000000000000000045f0fd5cd1022d12</ccdyn:ConsumableUniqueID>
+		<ccdyn:ConsumableRawData>3200644a014000246d850edb83010104c0020000264c0405b46a40000001ee80007046082096000004000000000000511038044022328a5c58000000000000000000000000000000000000000000000000000000000000000000000000000000000000002885b53906894c0000000000000000000000000000000000000000000000000000000000061501a3118800000000000000000000000000000000ff700005400000000020000000000000092a180001540013fc760913fc76093bc3c24ab002006080333d0669201000000000000000000000000000000000008adafc9d3f6143cd76fe9a3987206e2eaad561021cd848ec2ace7039bbac4d89a90000</ccdyn:ConsumableRawData>
+		<ccdyn:BrandDisplayString>--</ccdyn:BrandDisplayString>
+	</ccdyn:ConsumableInfo>
+	<ccdyn:ConsumableInfo>
+		<dd:Capacity>
+			<dd:MaxCapacity>104</dd:MaxCapacity>
+			<dd:Unit>tenthsOfMilliliters</dd:Unit>
+		</dd:Capacity>
+		<ccdyn:ConsumableSubBrand>officejet</ccdyn:ConsumableSubBrand>
+		<ccdyn:ConsumableSegmentClass>class0</ccdyn:ConsumableSegmentClass>
+		<dd:ConsumableAcceptibilityUpgradability>notSupported</dd:ConsumableAcceptibilityUpgradability>
+		<dd:ConsumableContentType>markingAgent</dd:ConsumableContentType>
+		<dd:ConsumableFamilyName>PROHAN</dd:ConsumableFamilyName>
+		<dd:ConsumableKeyingDescriptor>large</dd:ConsumableKeyingDescriptor>
+		<dd:ConsumableLabelCode>C</dd:ConsumableLabelCode>
+		<dd:ConsumableLastUsedDate>2026-11-26</dd:ConsumableLastUsedDate>
+		<dd:ConsumableLifeState>
+			<dd:ConsumableState>nonHP</dd:ConsumableState>
+			<dd:MeasuredQuantityState>low</dd:MeasuredQuantityState>
+			<dd:Brand>approvedOEM</dd:Brand>
+			<dd:IsRefilled>false</dd:IsRefilled>
+			<dd:IsSETUP>false</dd:IsSETUP>
+			<dd:IsSubscription>false</dd:IsSubscription>
+			<dd:IsTrial>false</dd:IsTrial>
+		</dd:ConsumableLifeState>
+		<dd:ConsumableStateAvailableActions>
+			<dd:ConsumableState>nonHP</dd:ConsumableState>
+			<dd:SupportedActions>
+				<dd:ConsumableStateAction>continue</dd:ConsumableStateAction>
+				<dd:ConsumableStateAction>none</dd:ConsumableStateAction>
+			</dd:SupportedActions>
+			<dd:DefaultAction>continue</dd:DefaultAction>
+		</dd:ConsumableStateAvailableActions>
+		<dd:ConsumableLevelMessagingStyle>dropCount</dd:ConsumableLevelMessagingStyle>
+		<ccdyn:ConsumableLowUseAlgorithm>everyday3</ccdyn:ConsumableLowUseAlgorithm>
+		<dd:ConsumablePercentageLevelRemaining>20</dd:ConsumablePercentageLevelRemaining>
+		<dd:ConsumableReplaceabilityType>userReplaceable</dd:ConsumableReplaceabilityType>
+		<dd:ConsumableSelectibilityNumber>912XL</dd:ConsumableSelectibilityNumber>
+		<dd:ConsumableStation>2</dd:ConsumableStation>
+		<dd:ConsumableTypeEnum>ink</dd:ConsumableTypeEnum>
+		<dd:Installation>
+			<dd:Date>2025-10-01</dd:Date>
+		</dd:Installation>
+		<dd:Manufacturer>
+			<dd:Name>NonHP</dd:Name>
+			<dd:Date>2025-08-27</dd:Date>
+		</dd:Manufacturer>
+		<dd:SerialNumber>1042288657</dd:SerialNumber>
+		<dd:RegionalCartridge>
+			<dd:RegionIdentifier>4</dd:RegionIdentifier>
+		</dd:RegionalCartridge>
+		<dd:ConsumableManufacturingSignature>020101f112d117bb9f72614771abf07b7af84356009ee1506881bfb8c8a0e1d9d900b7d84461d9868994320532cf60996b48038e32060b51e49b8b081ea1d8c953d9dd1ca06117b05e3e8159d8024de84e5dc21309</dd:ConsumableManufacturingSignature>
+		<dd:ConsumableModelID>1</dd:ConsumableModelID>
+		<dd:ConsumableFamilyID>37</dd:ConsumableFamilyID>
+		<dd:ConsumableTypeID>1</dd:ConsumableTypeID>
+		<dd:ConsumableIcon>
+			<dd:Shape>Circle</dd:Shape>
+			<dd:Rotation>rotateZero</dd:Rotation>
+			<dd:FillColor>
+				<dd:Red>0</dd:Red>
+				<dd:Green>255</dd:Green>
+				<dd:Blue>255</dd:Blue>
+			</dd:FillColor>
+			<dd:OutlineColor>
+				<dd:Red>0</dd:Red>
+				<dd:Green>255</dd:Green>
+				<dd:Blue>255</dd:Blue>
+			</dd:OutlineColor>
+			<dd:BackGroundColor>
+				<dd:Red>255</dd:Red>
+				<dd:Green>255</dd:Green>
+				<dd:Blue>255</dd:Blue>
+			</dd:BackGroundColor>
+			<dd:RGBTextColor>
+				<dd:Red>255</dd:Red>
+				<dd:Green>255</dd:Green>
+				<dd:Blue>255</dd:Blue>
+			</dd:RGBTextColor>
+			<dd:Label>C</dd:Label>
+		</dd:ConsumableIcon>
+		<ccdyn:ConsumableUniqueID>000000000000000045f0fcab810001a5</ccdyn:ConsumableUniqueID>
+		<ccdyn:ConsumableRawData>3300624a015000246f88040440010104c0020000262c0404f41540000001c94000705a082096000004000000000000551038044022328a5c58000000000000000000000000000000000000000000000000000000000000000000000000000000000000002885b55b9441ac0000000000000000000000000000000000000000000000000000000000060d01a3100000000000000000000000000000000000ff600003000804000000000000000000092a1800013c0005c514f805c514f81bc3c24ab0010000801236066920000000000000000000000000000000000000cd4f0c8ac716d296c986d5376ef0d614d3d05ddf3ae010ac1c0ea6d46f7edeb67a0000</ccdyn:ConsumableRawData>
+		<ccdyn:BrandDisplayString>--</ccdyn:BrandDisplayString>
+	</ccdyn:ConsumableInfo>
+	<ccdyn:ConsumableInfo>
+		<dd:Capacity>
+			<dd:MaxCapacity>104</dd:MaxCapacity>
+			<dd:Unit>tenthsOfMilliliters</dd:Unit>
+		</dd:Capacity>
+		<ccdyn:ConsumableSubBrand>officejet</ccdyn:ConsumableSubBrand>
+		<ccdyn:ConsumableSegmentClass>class0</ccdyn:ConsumableSegmentClass>
+		<dd:ConsumableAcceptibilityUpgradability>notSupported</dd:ConsumableAcceptibilityUpgradability>
+		<dd:ConsumableContentType>markingAgent</dd:ConsumableContentType>
+		<dd:ConsumableFamilyName>PROHAN</dd:ConsumableFamilyName>
+		<dd:ConsumableKeyingDescriptor>large</dd:ConsumableKeyingDescriptor>
+		<dd:ConsumableLabelCode>Y</dd:ConsumableLabelCode>
+		<dd:ConsumableLastUsedDate>2026-11-26</dd:ConsumableLastUsedDate>
+		<dd:ConsumableLifeState>
+			<dd:ConsumableState>nonHP</dd:ConsumableState>
+			<dd:MeasuredQuantityState>low</dd:MeasuredQuantityState>
+			<dd:Brand>approvedOEM</dd:Brand>
+			<dd:IsRefilled>false</dd:IsRefilled>
+			<dd:IsSETUP>false</dd:IsSETUP>
+			<dd:IsSubscription>false</dd:IsSubscription>
+			<dd:IsTrial>false</dd:IsTrial>
+		</dd:ConsumableLifeState>
+		<dd:ConsumableStateAvailableActions>
+			<dd:ConsumableState>nonHP</dd:ConsumableState>
+			<dd:SupportedActions>
+				<dd:ConsumableStateAction>continue</dd:ConsumableStateAction>
+				<dd:ConsumableStateAction>none</dd:ConsumableStateAction>
+			</dd:SupportedActions>
+			<dd:DefaultAction>continue</dd:DefaultAction>
+		</dd:ConsumableStateAvailableActions>
+		<dd:ConsumableLevelMessagingStyle>dropCount</dd:ConsumableLevelMessagingStyle>
+		<ccdyn:ConsumableLowUseAlgorithm>everyday3</ccdyn:ConsumableLowUseAlgorithm>
+		<dd:ConsumablePercentageLevelRemaining>20</dd:ConsumablePercentageLevelRemaining>
+		<dd:ConsumableReplaceabilityType>userReplaceable</dd:ConsumableReplaceabilityType>
+		<dd:ConsumableSelectibilityNumber>912XL</dd:ConsumableSelectibilityNumber>
+		<dd:ConsumableStation>3</dd:ConsumableStation>
+		<dd:ConsumableTypeEnum>ink</dd:ConsumableTypeEnum>
+		<dd:Installation>
+			<dd:Date>2025-09-03</dd:Date>
+		</dd:Installation>
+		<dd:Manufacturer>
+			<dd:Name>NonHP</dd:Name>
+			<dd:Date>2025-08-27</dd:Date>
+		</dd:Manufacturer>
+		<dd:SerialNumber>1042338018</dd:SerialNumber>
+		<dd:RegionalCartridge>
+			<dd:RegionIdentifier>4</dd:RegionIdentifier>
+		</dd:RegionalCartridge>
+		<dd:ConsumableManufacturingSignature>020101f112b51a34058c1c4d7b857da92471b82d3a52c875a8499410598ad91b9e7e29b0fe056ca691c66e349b3458674cff41b3133174a0e2c58657a56a13d8ef6f76f1fcf076e99d9d77407b9093ddce31a024e8</dd:ConsumableManufacturingSignature>
+		<dd:ConsumableModelID>1</dd:ConsumableModelID>
+		<dd:ConsumableFamilyID>37</dd:ConsumableFamilyID>
+		<dd:ConsumableTypeID>1</dd:ConsumableTypeID>
+		<dd:ConsumableIcon>
+			<dd:Shape>Circle</dd:Shape>
+			<dd:Rotation>rotateZero</dd:Rotation>
+			<dd:FillColor>
+				<dd:Red>255</dd:Red>
+				<dd:Green>255</dd:Green>
+				<dd:Blue>0</dd:Blue>
+			</dd:FillColor>
+			<dd:OutlineColor>
+				<dd:Red>255</dd:Red>
+				<dd:Green>255</dd:Green>
+				<dd:Blue>0</dd:Blue>
+			</dd:OutlineColor>
+			<dd:BackGroundColor>
+				<dd:Red>255</dd:Red>
+				<dd:Green>255</dd:Green>
+				<dd:Blue>255</dd:Blue>
+			</dd:BackGroundColor>
+			<dd:RGBTextColor>
+				<dd:Red>0</dd:Red>
+				<dd:Green>0</dd:Green>
+				<dd:Blue>0</dd:Blue>
+			</dd:RGBTextColor>
+			<dd:Label>Y</dd:Label>
+		</dd:ConsumableIcon>
+		<ccdyn:ConsumableUniqueID>000000000000000045f0fca951008fc6</ccdyn:ConsumableUniqueID>
+		<ccdyn:ConsumableRawData>3300664a015000246f88343880010104c0020000266c0405a41040000001c70000704606e096000004000000000000511038044022328a5c58000000000000000000000000000000000000000000000000000000000000000000000000000000000000002885b55b53826c0000000000000000000000000000000000000000000000000000000000061d01a3100000000000000000000000000000000000ff600100820080000000000000000000092a1800011c00069fb283069fb2831bc3c24ab001000080143a0669200000000000000000000000000000000000007966571741b9342dcd53a15f8fc5afc8d99d3dc6eced4bbba7fc12a2db69242ede0000</ccdyn:ConsumableRawData>
+		<ccdyn:BrandDisplayString>--</ccdyn:BrandDisplayString>
+	</ccdyn:ConsumableInfo>
+	<ccdyn:ConsumableInfo>
+		<dd:Capacity>
+			<dd:MaxCapacity>238</dd:MaxCapacity>
+			<dd:Unit>tenthsOfMilliliters</dd:Unit>
+		</dd:Capacity>
+		<ccdyn:ConsumableSubBrand>officejet</ccdyn:ConsumableSubBrand>
+		<ccdyn:ConsumableSegmentClass>class0</ccdyn:ConsumableSegmentClass>
+		<dd:ConsumableAcceptibilityUpgradability>notSupported</dd:ConsumableAcceptibilityUpgradability>
+		<dd:ConsumableContentType>markingAgent</dd:ConsumableContentType>
+		<dd:ConsumableFamilyName>PROHAN</dd:ConsumableFamilyName>
+		<dd:ConsumableKeyingDescriptor>large</dd:ConsumableKeyingDescriptor>
+		<dd:ConsumableLabelCode>K</dd:ConsumableLabelCode>
+		<dd:ConsumableLastUsedDate>2026-11-26</dd:ConsumableLastUsedDate>
+		<dd:ConsumableLifeState>
+			<dd:ConsumableState>refilledBlack</dd:ConsumableState>
+			<dd:Brand>approvedOEM</dd:Brand>
+			<dd:ConsumableStateAction>continue</dd:ConsumableStateAction>
+			<dd:IsRefilled>true</dd:IsRefilled>
+			<dd:IsSETUP>false</dd:IsSETUP>
+			<dd:IsSubscription>false</dd:IsSubscription>
+			<dd:IsTrial>false</dd:IsTrial>
+		</dd:ConsumableLifeState>
+		<dd:ConsumableLevelMessagingStyle>dropCount</dd:ConsumableLevelMessagingStyle>
+		<ccdyn:ConsumableLowUseAlgorithm>everyday3</ccdyn:ConsumableLowUseAlgorithm>
+		<dd:ConsumableReplaceabilityType>userReplaceable</dd:ConsumableReplaceabilityType>
+		<dd:ConsumableSelectibilityNumber>912XL</dd:ConsumableSelectibilityNumber>
+		<dd:ConsumableStation>4</dd:ConsumableStation>
+		<dd:ConsumableTypeEnum>ink</dd:ConsumableTypeEnum>
+		<dd:Installation>
+			<dd:Date>2023-10-22</dd:Date>
+		</dd:Installation>
+		<dd:Manufacturer>
+			<dd:Name>NonHP</dd:Name>
+			<dd:Date>2023-08-20</dd:Date>
+		</dd:Manufacturer>
+		<dd:SerialNumber>907051760</dd:SerialNumber>
+		<dd:RegionalCartridge>
+			<dd:RegionIdentifier>4</dd:RegionIdentifier>
+		</dd:RegionalCartridge>
+		<dd:ConsumableManufacturingSignature>020101f112a64ed535d0774889a61226a99475ba20b1d14f829e674a8bcc25d17a4e11b2a1affed2d985ccd2738e81e7cf3217b82219ad0f4f159fd87ed11cf2c5a7178ea5a8903a05e824c637516e93a9fe336cd3</dd:ConsumableManufacturingSignature>
+		<dd:ConsumableModelID>1</dd:ConsumableModelID>
+		<dd:ConsumableFamilyID>37</dd:ConsumableFamilyID>
+		<dd:ConsumableTypeID>1</dd:ConsumableTypeID>
+		<dd:ConsumableIcon>
+			<dd:Shape>Circle</dd:Shape>
+			<dd:Rotation>rotateZero</dd:Rotation>
+			<dd:FillColor>
+				<dd:Red>0</dd:Red>
+				<dd:Green>0</dd:Green>
+				<dd:Blue>0</dd:Blue>
+			</dd:FillColor>
+			<dd:OutlineColor>
+				<dd:Red>0</dd:Red>
+				<dd:Green>0</dd:Green>
+				<dd:Blue>0</dd:Blue>
+			</dd:OutlineColor>
+			<dd:BackGroundColor>
+				<dd:Red>255</dd:Red>
+				<dd:Green>255</dd:Green>
+				<dd:Blue>255</dd:Blue>
+			</dd:BackGroundColor>
+			<dd:RGBTextColor>
+				<dd:Red>255</dd:Red>
+				<dd:Green>255</dd:Green>
+				<dd:Blue>255</dd:Blue>
+			</dd:RGBTextColor>
+			<dd:Label>K</dd:Label>
+		</dd:ConsumableIcon>
+		<ccdyn:ConsumableUniqueID>000000000000000045f0fd5e1103393b</ccdyn:ConsumableUniqueID>
+		<ccdyn:ConsumableRawData>3200604a0140002d4d8420bc01010104c0023000260c041639514000000609c000945a082096000004000000000000cd2070044022328a5c5800000000000000000000000000000000000000000000000000000000000000000049000000000000000000287ca38369b2500000000000000000000000000000000000000000000000000000000000060001a3100800000000000000000000000000000000ff606000000040010000000000000000092a18000154001fb2d5740fd969a73bc3c24ab002000080403c0669201000000000000000000000000000000000001e2df8b0919dd8ee643d400360fdcc04b2d47d71323e50f9e65bdef1e6893f9ee30000</ccdyn:ConsumableRawData>
+		<ccdyn:BrandDisplayString>--</ccdyn:BrandDisplayString>
+	</ccdyn:ConsumableInfo>
+</ccdyn:ConsumableConfigDyn>
+
+
+===== PRODUCT_USAGE_BEFORE (/DevMgmt/ProductUsageDyn.xml) [HTTP 200] =====
+<?xml version="1.0" encoding="UTF-8"?>
+<!--THIS DATA SUBJECT TO DISCLAIMER(S) INCLUDED WITH THE PRODUCT OF ORIGIN.-->
+<pudyn:ProductUsageDyn xsi:schemaLocation="http://www.hp.com/schemas/imaging/con/ledm/productusagedyn/2007/12/11 ../schemas/ProductUsageDyn.xsd" xmlns:dd="http://www.hp.com/schemas/imaging/con/dictionaries/1.0/" xmlns:dd2="http://www.hp.com/schemas/imaging/con/dictionaries/2008/10/10" xmlns:pudyn="http://www.hp.com/schemas/imaging/con/ledm/productusagedyn/2007/12/11" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+	<dd:Version>
+		<dd:Revision>SVN-IPG-LEDM.119</dd:Revision>
+		<dd:Date>2010-08-31</dd:Date>
+	</dd:Version>
+	<pudyn:PrinterSubunit>
+		<dd:TotalImpressions PEID="5082">3387</dd:TotalImpressions>
+		<dd:MonochromeImpressions>672</dd:MonochromeImpressions>
+		<dd:ColorImpressions>2704</dd:ColorImpressions>
+		<dd:SimplexSheets>1077</dd:SimplexSheets>
+		<dd:DuplexSheets PEID="5088">1074</dd:DuplexSheets>
+		<dd:JamEvents PEID="16076">27</dd:JamEvents>
+		<dd:MispickEvents>165</dd:MispickEvents>
+		<dd:TotalFrontPanelCancelPresses PEID="30033">37</dd:TotalFrontPanelCancelPresses>
+		<pudyn:UsageByMarkingAgent>
+			<dd2:CumulativeMarkingAgentUsed PEID="64100">
+				<dd:ValueFloat>234</dd:ValueFloat>
+				<dd:Unit>milliliters</dd:Unit>
+			</dd2:CumulativeMarkingAgentUsed>
+			<dd2:CumulativeHPMarkingAgentUsed PEID="64101">
+				<dd:ValueFloat>132</dd:ValueFloat>
+				<dd:Unit>milliliters</dd:Unit>
+			</dd2:CumulativeHPMarkingAgentUsed>
+			<dd:CumulativeHPMarkingAgentInserted PEID="64001">
+				<dd:ValueFloat>189</dd:ValueFloat>
+				<dd:Unit>milliliters</dd:Unit>
+			</dd:CumulativeHPMarkingAgentInserted>
+		</pudyn:UsageByMarkingAgent>
+		<pudyn:UsageByMedia>
+			<dd:TotalImpressions PEID="5087">3195</dd:TotalImpressions>
+			<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+			<dd:MediaSizeName>na_letter_8.5x11in</dd:MediaSizeName>
+		</pudyn:UsageByMedia>
+		<pudyn:UsageByMedia>
+			<dd:TotalImpressions>0</dd:TotalImpressions>
+			<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+			<dd:MediaSizeName>na_legal_8.5x14in</dd:MediaSizeName>
+		</pudyn:UsageByMedia>
+		<pudyn:UsageByMedia>
+			<dd:TotalImpressions>0</dd:TotalImpressions>
+			<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+			<dd:MediaSizeName>na_executive_7.25x10.5in</dd:MediaSizeName>
+		</pudyn:UsageByMedia>
+		<pudyn:UsageByMedia>
+			<dd:TotalImpressions>0</dd:TotalImpressions>
+			<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+			<dd:MediaSizeName>na_invoice_5.5x8.5in</dd:MediaSizeName>
+		</pudyn:UsageByMedia>
+		<pudyn:UsageByMedia>
+			<dd:TotalImpressions>0</dd:TotalImpressions>
+			<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+			<dd:MediaSizeName>na_foolscap_8.5x13in</dd:MediaSizeName>
+		</pudyn:UsageByMedia>
+		<pudyn:UsageByMedia>
+			<dd:TotalImpressions>0</dd:TotalImpressions>
+			<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+			<dd:MediaSizeName>na_index-3x5_3x5in</dd:MediaSizeName>
+		</pudyn:UsageByMedia>
+		<pudyn:UsageByMedia>
+			<dd:TotalImpressions PEID="5084">103</dd:TotalImpressions>
+			<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+			<dd:MediaSizeName>na_index-4x6_4x6in</dd:MediaSizeName>
+		</pudyn:UsageByMedia>
+		<pudyn:UsageByMedia>
+			<dd:TotalImpressions PEID="5085">0</dd:TotalImpressions>
+			<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+			<dd:MediaSizeName>na_5x7_5x7in</dd:MediaSizeName>
+		</pudyn:UsageByMedia>
+		<pudyn:UsageByMedia>
+			<dd:TotalImpressions>0</dd:TotalImpressions>
+			<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+			<dd:MediaSizeName>na_index-5x8_5x8in</dd:MediaSizeName>
+		</pudyn:UsageByMedia>
+		<pudyn:UsageByMedia>
+			<dd:TotalImpressions PEID="5086">0</dd:TotalImpressions>
+			<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+			<dd:MediaSizeName>na_govt-letter_8x10in</dd:MediaSizeName>
+		</pudyn:UsageByMedia>
+		<pudyn:UsageByMedia>
+			<dd:TotalImpressions PEID="5087">3195</dd:TotalImpressions>
+			<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+			<dd:MediaSizeName>iso_a4_210x297mm</dd:MediaSizeName>
+		</pudyn:UsageByMedia>
+		<pudyn:UsageByMedia>
+			<dd:TotalImpressions>0</dd:TotalImpressions>
+			<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+			<dd:MediaSizeName>iso_a5_148x210mm</dd:MediaSizeName>
+		</pudyn:UsageByMedia>
+		<pudyn:UsageByMedia>
+			<dd:TotalImpressions>0</dd:TotalImpressions>
+			<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+			<dd:MediaSizeName>iso_a6_105x148mm</dd:MediaSizeName>
+		</pudyn:UsageByMedia>
+		<pudyn:UsageByMedia>
+			<dd:TotalImpressions>0</dd:TotalImpressions>
+			<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+			<dd:MediaSizeName>iso_b5_176x250mm</dd:MediaSizeName>
+		</pudyn:UsageByMedia>
+		<pudyn:UsageByMedia>
+			<dd:TotalImpressions>0</dd:TotalImpressions>
+			<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+			<dd:MediaSizeName>jis_b5_182x257mm</dd:MediaSizeName>
+		</pudyn:UsageByMedia>
+		<pudyn:UsageByMedia>
+			<dd:TotalImpressions>0</dd:TotalImpressions>
+			<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+			<dd:MediaSizeName>om_photo_89x127mm</dd:MediaSizeName>
+		</pudyn:UsageByMedia>
+		<pudyn:UsageByMedia>
+			<dd:TotalImpressions PEID="5085">0</dd:TotalImpressions>
+			<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+			<dd:MediaSizeName>custom_photo-2l-size-card_127x178mm</dd:MediaSizeName>
+		</pudyn:UsageByMedia>
+		<pudyn:UsageByMedia>
+			<dd:TotalImpressions PEID="5114">0</dd:TotalImpressions>
+			<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+			<dd:MediaSizeName>custom_photo_4x5in</dd:MediaSizeName>
+		</pudyn:UsageByMedia>
+		<pudyn:UsageByMedia>
+			<dd:TotalImpressions>0</dd:TotalImpressions>
+			<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+			<dd:MediaSizeName>om_small-photo_100x150mm</dd:MediaSizeName>
+		</pudyn:UsageByMedia>
+		<pudyn:UsageByMedia>
+			<dd:TotalImpressions>0</dd:TotalImpressions>
+			<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+			<dd:MediaSizeName>jpn_hagaki_100x148mm</dd:MediaSizeName>
+		</pudyn:UsageByMedia>
+		<pudyn:UsageByMedia>
+			<dd:TotalImpressions>0</dd:TotalImpressions>
+			<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+			<dd:MediaSizeName>jpn_oufuku-rot_148x200mm</dd:MediaSizeName>
+		</pudyn:UsageByMedia>
+		<pudyn:UsageByMedia>
+			<dd:TotalImpressions PEID="5083">76</dd:TotalImpressions>
+			<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+			<dd:MediaSizeName>na_number-10_4.125x9.5in</dd:MediaSizeName>
+		</pudyn:UsageByMedia>
+		<pudyn:UsageByMedia>
+			<dd:TotalImpressions PEID="5083">76</dd:TotalImpressions>
+			<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+			<dd:MediaSizeName>na_personal_3.625x6.5in</dd:MediaSizeName>
+		</pudyn:UsageByMedia>
+		<pudyn:UsageByMedia>
+			<dd:TotalImpressions PEID="5083">76</dd:TotalImpressions>
+			<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+			<dd:MediaSizeName>na_monarch_3.875x7.5in</dd:MediaSizeName>
+		</pudyn:UsageByMedia>
+		<pudyn:UsageByMedia>
+			<dd:TotalImpressions PEID="5083">76</dd:TotalImpressions>
+			<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+			<dd:MediaSizeName>na_a2_4.375x5.75in</dd:MediaSizeName>
+		</pudyn:UsageByMedia>
+		<pudyn:UsageByMedia>
+			<dd:TotalImpressions PEID="5083">76</dd:TotalImpressions>
+			<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+			<dd:MediaSizeName>iso_dl_110x220mm</dd:MediaSizeName>
+		</pudyn:UsageByMedia>
+		<pudyn:UsageByMedia>
+			<dd:TotalImpressions PEID="5083">76</dd:TotalImpressions>
+			<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+			<dd:MediaSizeName>iso_c5_162x229mm</dd:MediaSizeName>
+		</pudyn:UsageByMedia>
+		<pudyn:UsageByMedia>
+			<dd:TotalImpressions PEID="5083">76</dd:TotalImpressions>
+			<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+			<dd:MediaSizeName>iso_c6_114x162mm</dd:MediaSizeName>
+		</pudyn:UsageByMedia>
+		<pudyn:UsageByMedia>
+			<dd:TotalImpressions PEID="5083">76</dd:TotalImpressions>
+			<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+			<dd:MediaSizeName>jpn_chou3_120x235mm</dd:MediaSizeName>
+		</pudyn:UsageByMedia>
+		<pudyn:UsageByMedia>
+			<dd:TotalImpressions PEID="5083">76</dd:TotalImpressions>
+			<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+			<dd:MediaSizeName>jpn_chou4_90x205mm</dd:MediaSizeName>
+		</pudyn:UsageByMedia>
+		<pudyn:UsageByMediaType>
+			<dd:TotalImpressions PEID="5115">3230</dd:TotalImpressions>
+			<dd:UsageByJobSize>
+				<dd:TotalImpressions PEID="5048">559</dd:TotalImpressions>
+				<dd:PagesPerJob>one</dd:PagesPerJob>
+			</dd:UsageByJobSize>
+			<dd:UsageByJobSize>
+				<dd:TotalImpressions PEID="5049">148</dd:TotalImpressions>
+				<dd:PagesPerJob>two</dd:PagesPerJob>
+			</dd:UsageByJobSize>
+			<dd:UsageByJobSize>
+				<dd:TotalImpressions PEID="5050">112</dd:TotalImpressions>
+				<dd:PagesPerJob>threeToFive</dd:PagesPerJob>
+			</dd:UsageByJobSize>
+			<dd:UsageByJobSize>
+				<dd:TotalImpressions PEID="5051">87</dd:TotalImpressions>
+				<dd:PagesPerJob>sixToTen</dd:PagesPerJob>
+			</dd:UsageByJobSize>
+			<dd:UsageByJobSize>
+				<dd:TotalImpressions PEID="5052">63</dd:TotalImpressions>
+				<dd:PagesPerJob>greaterThanTen</dd:PagesPerJob>
+			</dd:UsageByJobSize>
+			<dd:UsageByQuality>
+				<dd:NormalImpressions PEID="5041">3196</dd:NormalImpressions>
+				<dd:DraftImpressions PEID="5042">1</dd:DraftImpressions>
+				<dd:BetterImpressions PEID="5043">218</dd:BetterImpressions>
+			</dd:UsageByQuality>
+			<dd:MediaType>plain</dd:MediaType>
+		</pudyn:UsageByMediaType>
+		<pudyn:UsageByMediaType>
+			<dd:TotalImpressions PEID="5116">138</dd:TotalImpressions>
+			<dd:UsageByJobSize>
+				<dd:TotalImpressions PEID="5053">147</dd:TotalImpressions>
+				<dd:PagesPerJob>one</dd:PagesPerJob>
+			</dd:UsageByJobSize>
+			<dd:UsageByJobSize>
+				<dd:TotalImpressions PEID="5054">1</dd:TotalImpressions>
+				<dd:PagesPerJob>two</dd:PagesPerJob>
+			</dd:UsageByJobSize>
+			<dd:UsageByJobSize>
+				<dd:TotalImpressions PEID="5055">0</dd:TotalImpressions>
+				<dd:PagesPerJob>threeToFive</dd:PagesPerJob>
+			</dd:UsageByJobSize>
+			<dd:UsageByJobSize>
+				<dd:TotalImpressions PEID="5056">0</dd:TotalImpressions>
+				<dd:PagesPerJob>sixToTen</dd:PagesPerJob>
+			</dd:UsageByJobSize>
+			<dd:UsageByJobSize>
+				<dd:TotalImpressions PEID="5057">0</dd:TotalImpressions>
+				<dd:PagesPerJob>greaterThanTen</dd:PagesPerJob>
+			</dd:UsageByJobSize>
+			<dd:UsageByQuality>
+				<dd:NormalImpressions PEID="5044">3</dd:NormalImpressions>
+				<dd:BetterImpressions PEID="5046">146</dd:BetterImpressions>
+			</dd:UsageByQuality>
+			<dd:MediaType>photoStandard</dd:MediaType>
+		</pudyn:UsageByMediaType>
+		<pudyn:UsageByMediaType>
+			<dd:TotalImpressions PEID="5116">138</dd:TotalImpressions>
+			<dd:UsageByJobSize>
+				<dd:TotalImpressions PEID="5053">147</dd:TotalImpressions>
+				<dd:PagesPerJob>one</dd:PagesPerJob>
+			</dd:UsageByJobSize>
+			<dd:UsageByJobSize>
+				<dd:TotalImpressions PEID="5054">1</dd:TotalImpressions>
+				<dd:PagesPerJob>two</dd:PagesPerJob>
+			</dd:UsageByJobSize>
+			<dd:UsageByJobSize>
+				<dd:TotalImpressions PEID="5055">0</dd:TotalImpressions>
+				<dd:PagesPerJob>threeToFive</dd:PagesPerJob>
+			</dd:UsageByJobSize>
+			<dd:UsageByJobSize>
+				<dd:TotalImpressions PEID="5056">0</dd:TotalImpressions>
+				<dd:PagesPerJob>sixToTen</dd:PagesPerJob>
+			</dd:UsageByJobSize>
+			<dd:UsageByJobSize>
+				<dd:TotalImpressions PEID="5057">0</dd:TotalImpressions>
+				<dd:PagesPerJob>greaterThanTen</dd:PagesPerJob>
+			</dd:UsageByJobSize>
+			<dd:UsageByQuality>
+				<dd:NormalImpressions PEID="5044">3</dd:NormalImpressions>
+				<dd:BetterImpressions PEID="5046">146</dd:BetterImpressions>
+			</dd:UsageByQuality>
+			<dd:MediaType>photoOther</dd:MediaType>
+		</pudyn:UsageByMediaType>
+		<dd:UsageByTimeInterval>
+			<dd:JobCount PEID="39000">532</dd:JobCount>
+			<dd:JobDuration>lessthanTwoMinutes</dd:JobDuration>
+		</dd:UsageByTimeInterval>
+		<dd:UsageByTimeInterval>
+			<dd:JobCount PEID="39001">93</dd:JobCount>
+			<dd:JobDuration>twoToFiveMinutes</dd:JobDuration>
+		</dd:UsageByTimeInterval>
+		<dd:UsageByTimeInterval>
+			<dd:JobCount PEID="39002">148</dd:JobCount>
+			<dd:JobDuration>fiveToThirtyMinutes</dd:JobDuration>
+		</dd:UsageByTimeInterval>
+		<dd:UsageByTimeInterval>
+			<dd:JobCount PEID="39003">40</dd:JobCount>
+			<dd:JobDuration>thirtyToSixtyMinutes</dd:JobDuration>
+		</dd:UsageByTimeInterval>
+		<dd:UsageByTimeInterval>
+			<dd:JobCount PEID="39004">102</dd:JobCount>
+			<dd:JobDuration>oneToSixHours</dd:JobDuration>
+		</dd:UsageByTimeInterval>
+		<dd:UsageByTimeInterval>
+			<dd:JobCount PEID="39005">84</dd:JobCount>
+			<dd:JobDuration>sixHoursToOneDay</dd:JobDuration>
+		</dd:UsageByTimeInterval>
+		<dd:UsageByTimeInterval>
+			<dd:JobCount PEID="39006">72</dd:JobCount>
+			<dd:JobDuration>oneToThreeDays</dd:JobDuration>
+		</dd:UsageByTimeInterval>
+		<dd:UsageByTimeInterval>
+			<dd:JobCount PEID="39007">67</dd:JobCount>
+			<dd:JobDuration>threeToSevenDays</dd:JobDuration>
+		</dd:UsageByTimeInterval>
+		<dd:UsageByTimeInterval>
+			<dd:JobCount PEID="39008">39</dd:JobCount>
+			<dd:JobDuration>sevenDaysToOneMonth</dd:JobDuration>
+		</dd:UsageByTimeInterval>
+		<dd:UsageByTimeInterval>
+			<dd:JobCount PEID="39009">2</dd:JobCount>
+			<dd:JobDuration>oneToThreeMonths</dd:JobDuration>
+		</dd:UsageByTimeInterval>
+		<pudyn:UIButtonPressCounters>
+			<dd:ButtonPressCount PEID="30035">0</dd:ButtonPressCount>
+			<dd:ButtonPressOptions>editPhotoButtonPress</dd:ButtonPressOptions>
+		</pudyn:UIButtonPressCounters>
+		<pudyn:UIButtonPressCounters>
+			<dd:ButtonPressCount PEID="30054">0</dd:ButtonPressCount>
+			<dd:ButtonPressOptions>featurePrintOptionPress</dd:ButtonPressOptions>
+		</pudyn:UIButtonPressCounters>
+		<pudyn:UIButtonPressCounters>
+			<dd:ButtonPressCount PEID="30053">0</dd:ButtonPressCount>
+			<dd:ButtonPressOptions>featureViewOptionPress</dd:ButtonPressOptions>
+		</pudyn:UIButtonPressCounters>
+		<pudyn:UIButtonPressCounters>
+			<dd:ButtonPressCount PEID="30039">11</dd:ButtonPressCount>
+			<dd:ButtonPressOptions>startScanButtonPress</dd:ButtonPressOptions>
+		</pudyn:UIButtonPressCounters>
+		<dd:EWSAccessCount PEID="16081">131401</dd:EWSAccessCount>
+		<dd:NetworkImpressions PEID="25000">2204</dd:NetworkImpressions>
+		<dd:WirelessNetworkImpressions PEID="25002">1780</dd:WirelessNetworkImpressions>
+		<pudyn:SubscriptionImpressions>0</pudyn:SubscriptionImpressions>
+		<pudyn:WirelessConfigUserSelectedOption PEID="30064">noSelectionMade</pudyn:WirelessConfigUserSelectedOption>
+		<pudyn:QuietModeImpressions><pudyn:TotalImpressions PEID='5107'>249</pudyn:TotalImpressions></pudyn:QuietModeImpressions>
+		<pudyn:UsageByConsumableSubscription>
+			<pudyn:TrialEnrolledImpressions>452</pudyn:TrialEnrolledImpressions>
+			<pudyn:TrialUnenrolledImpressions>13</pudyn:TrialUnenrolledImpressions>
+		</pudyn:UsageByConsumableSubscription>
+		<pudyn:UsageByDataPath>
+			<pudyn:ImpressionsByDataPathID>
+				<dd:TotalImpressions PEID="36030">0</dd:TotalImpressions>
+				<pudyn:DataPathID>googleLocal</pudyn:DataPathID>
+			</pudyn:ImpressionsByDataPathID>
+			<pudyn:ImpressionsByDataPathID>
+				<dd:TotalImpressions PEID="36029">0</dd:TotalImpressions>
+				<pudyn:DataPathID>googleCloud</pudyn:DataPathID>
+			</pudyn:ImpressionsByDataPathID>
+		</pudyn:UsageByDataPath>
+		<pudyn:CalibrationUsage>
+			<pudyn:SuccessCount PEID="30071">5</pudyn:SuccessCount>
+			<pudyn:FailureCount PEID="30072">3</pudyn:FailureCount>
+			<pudyn:CancelledCount PEID="30073">1</pudyn:CancelledCount>
+			<pudyn:SkippedCount PEID="30074">0</pudyn:SkippedCount>
+			<pudyn:Status PEID="30075">failed</pudyn:Status>
+		</pudyn:CalibrationUsage>
+		<pudyn:OOBESetupBy>
+			<pudyn:SetupByOS PEID="36033">iOS</pudyn:SetupByOS>
+			<pudyn:SetupByApp PEID="36034">Aio-iOS</pudyn:SetupByApp>
+		</pudyn:OOBESetupBy>
+		<pudyn:MISRVersion>1.0</pudyn:MISRVersion>
+		<pudyn:MISRProfile>0</pudyn:MISRProfile>
+	</pudyn:PrinterSubunit>
+	<pudyn:ConsumableSubunit>
+		<pudyn:Consumable>
+			<dd:ConsumableStation>1</dd:ConsumableStation>
+			<dd:MarkerColor>Magenta</dd:MarkerColor>
+			<dd:ConsumableTypeEnum>ink</dd:ConsumableTypeEnum>
+			<dd2:CumulativeConsumableCount>6</dd2:CumulativeConsumableCount>
+			<dd2:CumulativeMarkingAgentUsed PEID="64104">
+				<dd:ValueFloat>139</dd:ValueFloat>
+				<dd:Unit>milliliters</dd:Unit>
+			</dd2:CumulativeMarkingAgentUsed>
+			<dd:ConsumableState>unknown</dd:ConsumableState>
+			<dd:SupplyRegion PEID="64330">4</dd:SupplyRegion>
+			<dd:SupplyFillLevel PEID="64331">113</dd:SupplyFillLevel>
+			<dd:SupplyFamilyNumber PEID="64332">37</dd:SupplyFamilyNumber>
+			<dd:SupplyModelNumber PEID="64333">1</dd:SupplyModelNumber>
+			<dd:SupplySerialNumber PEID="64334">907295598</dd:SupplySerialNumber>
+			<dd:SupplyStatusBits PEID="64335">539230464</dd:SupplyStatusBits>
+			<dd:SupplyRefilledStateCounter PEID="28007">1</dd:SupplyRefilledStateCounter>
+			<dd:PVPCartridgeCounter PEID="28026">0</dd:PVPCartridgeCounter>
+			<dd:PostInkAlertCounter PEID="11073">4724</dd:PostInkAlertCounter>
+			<dd:PrimeEventCounter PEID="40012">213</dd:PrimeEventCounter>
+			<dd:PrimeEventLevel0Counter PEID="40005">43</dd:PrimeEventLevel0Counter>
+			<dd:PrimeEventLevel1Counter PEID="40006">28</dd:PrimeEventLevel1Counter>
+			<dd:PrimeEventLevel2Counter PEID="40007">2</dd:PrimeEventLevel2Counter>
+			<dd:UsageByMarkingAgentCount>
+				<dd:MarkingAgentCount PEID="11023">5143217</dd:MarkingAgentCount>
+				<dd:MarkingAgentCountType>HPDropsCount</dd:MarkingAgentCountType>
+			</dd:UsageByMarkingAgentCount>
+			<dd:UsageByMarkingAgentCount>
+				<dd:MarkingAgentCount PEID="11031">2400818</dd:MarkingAgentCount>
+				<dd:MarkingAgentCountType>serviceDropsCount</dd:MarkingAgentCountType>
+			</dd:UsageByMarkingAgentCount>
+			<dd:RefilledCount>
+				<dd:CounterfeitRefilledCount PEID="16086">0</dd:CounterfeitRefilledCount>
+				<dd:GenuineRefilledCount>0</dd:GenuineRefilledCount>
+			</dd:RefilledCount>
+			<dd:PenInsertionTriggerSnapshotCounter PEID="28031">47</dd:PenInsertionTriggerSnapshotCounter>
+			<dd2:CumulativeHPMarkingAgentUsed PEID="64105">
+				<dd:ValueFloat>69</dd:ValueFloat>
+				<dd:Unit>milliliters</dd:Unit>
+			</dd2:CumulativeHPMarkingAgentUsed>
+		</pudyn:Consumable>
+		<pudyn:Consumable>
+			<dd:ConsumableStation>2</dd:ConsumableStation>
+			<dd:MarkerColor>Cyan</dd:MarkerColor>
+			<dd:ConsumableTypeEnum>ink</dd:ConsumableTypeEnum>
+			<dd2:CumulativeConsumableCount>6</dd2:CumulativeConsumableCount>
+			<dd2:CumulativeMarkingAgentUsed PEID="64104">
+				<dd:ValueFloat>139</dd:ValueFloat>
+				<dd:Unit>milliliters</dd:Unit>
+			</dd2:CumulativeMarkingAgentUsed>
+			<dd:ConsumableState>unknown</dd:ConsumableState>
+			<dd:ConsumableRawPercentageLevelRemaining>7</dd:ConsumableRawPercentageLevelRemaining>
+			<dd:SupplyRegion PEID="64318">4</dd:SupplyRegion>
+			<dd:SupplyFillLevel PEID="64319">104</dd:SupplyFillLevel>
+			<dd:SupplyFamilyNumber PEID="64320">37</dd:SupplyFamilyNumber>
+			<dd:SupplyModelNumber PEID="64321">1</dd:SupplyModelNumber>
+			<dd:SupplySerialNumber PEID="64322">1042288657</dd:SupplySerialNumber>
+			<dd:SupplyStatusBits PEID="64323">805568768</dd:SupplyStatusBits>
+			<dd:SupplyRefilledStateCounter PEID="28006">0</dd:SupplyRefilledStateCounter>
+			<dd:PVPCartridgeCounter PEID="28025">0</dd:PVPCartridgeCounter>
+			<dd:PostInkAlertCounter PEID="11072">0</dd:PostInkAlertCounter>
+			<dd:PrimeEventCounter PEID="40013">237</dd:PrimeEventCounter>
+			<dd:PrimeEventLevel0Counter PEID="40005">43</dd:PrimeEventLevel0Counter>
+			<dd:PrimeEventLevel1Counter PEID="40006">28</dd:PrimeEventLevel1Counter>
+			<dd:PrimeEventLevel2Counter PEID="40007">2</dd:PrimeEventLevel2Counter>
+			<dd:UsageByMarkingAgentCount>
+				<dd:MarkingAgentCount PEID="11022">6275676</dd:MarkingAgentCount>
+				<dd:MarkingAgentCountType>HPDropsCount</dd:MarkingAgentCountType>
+			</dd:UsageByMarkingAgentCount>
+			<dd:UsageByMarkingAgentCount>
+				<dd:MarkingAgentCount PEID="11030">2401264</dd:MarkingAgentCount>
+				<dd:MarkingAgentCountType>serviceDropsCount</dd:MarkingAgentCountType>
+			</dd:UsageByMarkingAgentCount>
+			<dd:RefilledCount>
+				<dd:CounterfeitRefilledCount PEID="16086">0</dd:CounterfeitRefilledCount>
+				<dd:GenuineRefilledCount>0</dd:GenuineRefilledCount>
+			</dd:RefilledCount>
+			<dd:PenInsertionTriggerSnapshotCounter PEID="28031">47</dd:PenInsertionTriggerSnapshotCounter>
+			<dd2:CumulativeHPMarkingAgentUsed PEID="64105">
+				<dd:ValueFloat>69</dd:ValueFloat>
+				<dd:Unit>milliliters</dd:Unit>
+			</dd2:CumulativeHPMarkingAgentUsed>
+		</pudyn:Consumable>
+		<pudyn:Consumable>
+			<dd:ConsumableStation>3</dd:ConsumableStation>
+			<dd:MarkerColor>Yellow</dd:MarkerColor>
+			<dd:ConsumableTypeEnum>ink</dd:ConsumableTypeEnum>
+			<dd2:CumulativeConsumableCount>8</dd2:CumulativeConsumableCount>
+			<dd2:CumulativeMarkingAgentUsed PEID="64104">
+				<dd:ValueFloat>139</dd:ValueFloat>
+				<dd:Unit>milliliters</dd:Unit>
+			</dd2:CumulativeMarkingAgentUsed>
+			<dd:ConsumableState>unknown</dd:ConsumableState>
+			<dd:ConsumableRawPercentageLevelRemaining>0</dd:ConsumableRawPercentageLevelRemaining>
+			<dd:SupplyRegion PEID="64306">4</dd:SupplyRegion>
+			<dd:SupplyFillLevel PEID="64307">104</dd:SupplyFillLevel>
+			<dd:SupplyFamilyNumber PEID="64308">37</dd:SupplyFamilyNumber>
+			<dd:SupplyModelNumber PEID="64309">1</dd:SupplyModelNumber>
+			<dd:SupplySerialNumber PEID="64310">1042338018</dd:SupplySerialNumber>
+			<dd:SupplyStatusBits PEID="64311">805568768</dd:SupplyStatusBits>
+			<dd:SupplyRefilledStateCounter PEID="28008">0</dd:SupplyRefilledStateCounter>
+			<dd:PVPCartridgeCounter PEID="28027">0</dd:PVPCartridgeCounter>
+			<dd:PostInkAlertCounter PEID="11074">0</dd:PostInkAlertCounter>
+			<dd:PrimeEventCounter PEID="40014">227</dd:PrimeEventCounter>
+			<dd:PrimeEventLevel0Counter PEID="40005">43</dd:PrimeEventLevel0Counter>
+			<dd:PrimeEventLevel1Counter PEID="40006">28</dd:PrimeEventLevel1Counter>
+			<dd:PrimeEventLevel2Counter PEID="40007">2</dd:PrimeEventLevel2Counter>
+			<dd:UsageByMarkingAgentCount>
+				<dd:MarkingAgentCount PEID="11024">4620727</dd:MarkingAgentCount>
+				<dd:MarkingAgentCountType>HPDropsCount</dd:MarkingAgentCountType>
+			</dd:UsageByMarkingAgentCount>
+			<dd:UsageByMarkingAgentCount>
+				<dd:MarkingAgentCount PEID="11032">2290386</dd:MarkingAgentCount>
+				<dd:MarkingAgentCountType>serviceDropsCount</dd:MarkingAgentCountType>
+			</dd:UsageByMarkingAgentCount>
+			<dd:RefilledCount>
+				<dd:CounterfeitRefilledCount PEID="16086">0</dd:CounterfeitRefilledCount>
+				<dd:GenuineRefilledCount>0</dd:GenuineRefilledCount>
+			</dd:RefilledCount>
+			<dd:PenInsertionTriggerSnapshotCounter PEID="28031">47</dd:PenInsertionTriggerSnapshotCounter>
+			<dd2:CumulativeHPMarkingAgentUsed PEID="64105">
+				<dd:ValueFloat>69</dd:ValueFloat>
+				<dd:Unit>milliliters</dd:Unit>
+			</dd2:CumulativeHPMarkingAgentUsed>
+		</pudyn:Consumable>
+		<pudyn:Consumable>
+			<dd:ConsumableStation>4</dd:ConsumableStation>
+			<dd:MarkerColor>Black</dd:MarkerColor>
+			<dd:ConsumableTypeEnum>ink</dd:ConsumableTypeEnum>
+			<dd2:CumulativeConsumableCount>5</dd2:CumulativeConsumableCount>
+			<dd2:CumulativeMarkingAgentUsed PEID="64102">
+				<dd:ValueFloat>95</dd:ValueFloat>
+				<dd:Unit>milliliters</dd:Unit>
+			</dd2:CumulativeMarkingAgentUsed>
+			<dd:ConsumableState>unknown</dd:ConsumableState>
+			<dd:SupplyRegion PEID="64300">4</dd:SupplyRegion>
+			<dd:SupplyFillLevel PEID="64301">238</dd:SupplyFillLevel>
+			<dd:SupplyFamilyNumber PEID="64302">37</dd:SupplyFamilyNumber>
+			<dd:SupplyModelNumber PEID="64303">1</dd:SupplyModelNumber>
+			<dd:SupplySerialNumber PEID="64304">907051760</dd:SupplySerialNumber>
+			<dd:SupplyStatusBits PEID="64305">539230464</dd:SupplyStatusBits>
+			<dd:SupplyRefilledStateCounter PEID="28005">1</dd:SupplyRefilledStateCounter>
+			<dd:PVPCartridgeCounter PEID="28024">0</dd:PVPCartridgeCounter>
+			<dd:PostInkAlertCounter PEID="11071">20</dd:PostInkAlertCounter>
+			<dd:PrimeEventCounter PEID="40011">400</dd:PrimeEventCounter>
+			<dd:PrimeEventLevel0Counter PEID="40002">59</dd:PrimeEventLevel0Counter>
+			<dd:PrimeEventLevel1Counter PEID="40003">33</dd:PrimeEventLevel1Counter>
+			<dd:PrimeEventLevel2Counter PEID="40004">1</dd:PrimeEventLevel2Counter>
+			<dd:UsageByMarkingAgentCount>
+				<dd:MarkingAgentCount PEID="11021">7656193</dd:MarkingAgentCount>
+				<dd:MarkingAgentCountType>HPDropsCount</dd:MarkingAgentCountType>
+			</dd:UsageByMarkingAgentCount>
+			<dd:UsageByMarkingAgentCount>
+				<dd:MarkingAgentCount PEID="11029">1814543</dd:MarkingAgentCount>
+				<dd:MarkingAgentCountType>serviceDropsCount</dd:MarkingAgentCountType>
+			</dd:UsageByMarkingAgentCount>
+			<dd:RefilledCount>
+				<dd:CounterfeitRefilledCount PEID="16086">0</dd:CounterfeitRefilledCount>
+				<dd:GenuineRefilledCount>0</dd:GenuineRefilledCount>
+			</dd:RefilledCount>
+			<dd:PenInsertionTriggerSnapshotCounter PEID="28031">47</dd:PenInsertionTriggerSnapshotCounter>
+			<dd2:CumulativeHPMarkingAgentUsed PEID="64103">
+				<dd:ValueFloat>63</dd:ValueFloat>
+				<dd:Unit>milliliters</dd:Unit>
+			</dd2:CumulativeHPMarkingAgentUsed>
+		</pudyn:Consumable>
+	</pudyn:ConsumableSubunit>
+	<pudyn:ScannerEngineSubunit>
+		<dd:ScanImages PEID="6000">567</dd:ScanImages>
+		<pudyn:UsageByScanMediaSize>
+			<dd:ScanImages PEID="6000">567</dd:ScanImages>
+			<dd:ScanMediaSize>any</dd:ScanMediaSize>
+		</pudyn:UsageByScanMediaSize>
+		<pudyn:UsageByScanMediaSize>
+			<dd:ScanImages PEID="6021">0</dd:ScanImages>
+			<dd:ScanMediaSize>na_legal_8.5x14in</dd:ScanMediaSize>
+		</pudyn:UsageByScanMediaSize>
+		<dd:AdfImages PEID="6011">398</dd:AdfImages>
+		<dd:FlatbedImages>164</dd:FlatbedImages>
+		<dd:JamEvents>11</dd:JamEvents>
+		<dd:MispickEvents>2</dd:MispickEvents>
+		<pudyn:UsageByADF>
+			<dd:UsageByJobSize>
+				<dd:TotalImpressions PEID="6016">132</dd:TotalImpressions>
+				<dd:PagesPerJob>oneToTen</dd:PagesPerJob>
+			</dd:UsageByJobSize>
+			<dd:UsageByJobSize>
+				<dd:TotalImpressions PEID="6017">6</dd:TotalImpressions>
+				<dd:PagesPerJob>elevenToTwenty</dd:PagesPerJob>
+			</dd:UsageByJobSize>
+			<dd:UsageByJobSize>
+				<dd:TotalImpressions PEID="6018">1</dd:TotalImpressions>
+				<dd:PagesPerJob>twentyOneToThirtyFive</dd:PagesPerJob>
+			</dd:UsageByJobSize>
+			<dd:UsageByJobSize>
+				<dd:TotalImpressions PEID="6019">0</dd:TotalImpressions>
+				<dd:PagesPerJob>greaterThanThirtyfive</dd:PagesPerJob>
+			</dd:UsageByJobSize>
+			<pudyn:TotalLegalScanlmages PEID="6022">0</pudyn:TotalLegalScanlmages>
+			<pudyn:UsageByJobSizeAndMedia>
+				<pudyn:UsageByJobSize>
+					<dd:TotalImpressions PEID="6023">0</dd:TotalImpressions>
+					<dd:PagesPerJob>oneToTen</dd:PagesPerJob>
+				</pudyn:UsageByJobSize>
+				<pudyn:MediaSizeName>na_legal_8.5x14in</pudyn:MediaSizeName>
+			</pudyn:UsageByJobSizeAndMedia>
+			<pudyn:UsageByJobSizeAndMedia>
+				<pudyn:UsageByJobSize>
+					<dd:TotalImpressions PEID="6024">0</dd:TotalImpressions>
+					<dd:PagesPerJob>elevenToTwenty</dd:PagesPerJob>
+				</pudyn:UsageByJobSize>
+				<pudyn:MediaSizeName>na_legal_8.5x14in</pudyn:MediaSizeName>
+			</pudyn:UsageByJobSizeAndMedia>
+			<pudyn:UsageByJobSizeAndMedia>
+				<pudyn:UsageByJobSize>
+					<dd:TotalImpressions PEID="6025">0</dd:TotalImpressions>
+					<dd:PagesPerJob>twentyOneToThirtyFive</dd:PagesPerJob>
+				</pudyn:UsageByJobSize>
+				<pudyn:MediaSizeName>na_legal_8.5x14in</pudyn:MediaSizeName>
+			</pudyn:UsageByJobSizeAndMedia>
+			<pudyn:UsageByJobSizeAndMedia>
+				<pudyn:UsageByJobSize>
+					<dd:TotalImpressions PEID="6026">0</dd:TotalImpressions>
+					<dd:PagesPerJob>greaterThanThirtyfive</dd:PagesPerJob>
+				</pudyn:UsageByJobSize>
+				<pudyn:MediaSizeName>na_legal_8.5x14in</pudyn:MediaSizeName>
+			</pudyn:UsageByJobSizeAndMedia>
+		</pudyn:UsageByADF>
+	</pudyn:ScannerEngineSubunit>
+	<pudyn:CopyApplicationSubunit>
+		<dd:TotalImpressions PEID="3019">57</dd:TotalImpressions>
+		<dd:ColorImpressions>52</dd:ColorImpressions>
+		<dd:MonochromeImpressions>5</dd:MonochromeImpressions>
+		<dd:AdfImages>45</dd:AdfImages>
+		<dd:FlatbedImages>13</dd:FlatbedImages>
+		<pudyn:TotalAdfLegallmages PEID="3027">0</pudyn:TotalAdfLegallmages>
+	</pudyn:CopyApplicationSubunit>
+	<pudyn:ScanApplicationSubunit>
+		<dd:AdfImages>345</dd:AdfImages>
+		<dd:FlatbedImages>128</dd:FlatbedImages>
+		<dd:ScanToHostImages PEID="6001">473</dd:ScanToHostImages>
+	</pudyn:ScanApplicationSubunit>
+	<pudyn:FaxApplicationSubunit>
+		<dd:TotalImpressions PEID="4016">0</dd:TotalImpressions>
+		<dd:ColorImpressions>0</dd:ColorImpressions>
+		<dd:MonochromeImpressions>0</dd:MonochromeImpressions>
+		<dd:AdfImages>0</dd:AdfImages>
+		<dd:FlatbedImages>0</dd:FlatbedImages>
+		<dd:ImagesSentToPC PEID="4012">0</dd:ImagesSentToPC>
+		<dd:ImagesReceivedFromPC >0</dd:ImagesReceivedFromPC>
+		<dd:TotalReceivedImages PEID="4007">0</dd:TotalReceivedImages>
+		<dd:TotalImagesSent PEID="4011">0</dd:TotalImagesSent>
+		<pudyn:ImagesSentOverIPP>0</pudyn:ImagesSentOverIPP>
+		<pudyn:TotalAdfLegallmages PEID="4017">0</pudyn:TotalAdfLegallmages>
+	</pudyn:FaxApplicationSubunit>
+	<pudyn:PrintApplicationSubunit>
+		<dd:TotalImpressions PEID="7009">3526</dd:TotalImpressions>
+		<dd:PhotoImpressions PEID="7002">145</dd:PhotoImpressions>
+		<dd:MediaSize_4x6in_10x15cm_Impressions PEID="7006">105</dd:MediaSize_4x6in_10x15cm_Impressions>
+		<dd:CloudPrintImpressions PEID="36016">0</dd:CloudPrintImpressions>
+	</pudyn:PrintApplicationSubunit>
+	<pudyn:PonyExpressSubunit>
+		<pudyn:PECounter PEID="5000">3563</pudyn:PECounter>
+		<pudyn:PECounter PEID="5021">1235</pudyn:PECounter>
+		<pudyn:PECounter PEID="5033">0</pudyn:PECounter>
+		<pudyn:PECounter PEID="4013">0</pudyn:PECounter>
+		<pudyn:PECounter PEID="5031">105</pudyn:PECounter>
+		<pudyn:PECounter PEID="5032">0</pudyn:PECounter>
+		<pudyn:PECounter PEID="5037">3391</pudyn:PECounter>
+		<pudyn:PECounter PEID="5011">79</pudyn:PECounter>
+		<pudyn:PECounter PEID="3001">5</pudyn:PECounter>
+		<pudyn:PECounter PEID="5106">672</pudyn:PECounter>
+		<pudyn:PECounter PEID="5105">0</pudyn:PECounter>
+		<pudyn:PECounter PEID="5108">1</pudyn:PECounter>
+		<pudyn:PECounter PEID="5109">0</pudyn:PECounter>
+		<pudyn:PECounter PEID="64106">131837</pudyn:PECounter>
+		<pudyn:PECounter PEID="64107">94947</pudyn:PECounter>
+		<pudyn:PECounter PEID="64108">63166</pudyn:PECounter>
+		<pudyn:PECounter PEID="64109">139042</pudyn:PECounter>
+		<pudyn:PECounter PEID="64110">68671</pudyn:PECounter>
+		<pudyn:PECounter PEID="5110">0</pudyn:PECounter>
+		<pudyn:PECounter PEID="5111">0</pudyn:PECounter>
+		<pudyn:PECounter PEID="5112">0</pudyn:PECounter>
+		<pudyn:PECounter PEID="5113">0</pudyn:PECounter>
+		<pudyn:PECounter PEID="30065">0</pudyn:PECounter>
+		<pudyn:PECounter PEID="30066">0</pudyn:PECounter>
+		<pudyn:PECounter PEID="30067">0</pudyn:PECounter>
+		<pudyn:PECounter PEID="30068">0</pudyn:PECounter>
+		<pudyn:PECounter PEID="30069">0</pudyn:PECounter>
+		<pudyn:PECounter PEID="30070">0</pudyn:PECounter>
+		<pudyn:PECounter PEID="3026">0</pudyn:PECounter>
+		<pudyn:PECounter PEID="5003">3415</pudyn:PECounter>
+		<pudyn:PECounter PEID="5004">149</pudyn:PECounter>
+	</pudyn:PonyExpressSubunit>
+	<pudyn:MobileApplicationSubunit>
+		<pudyn:TotalUsage>
+			<pudyn:Counter>
+				<pudyn:TotalImpressions PEID="36024">0</pudyn:TotalImpressions>
+			</pudyn:Counter>
+			<pudyn:RemoteDeviceType>Windows</pudyn:RemoteDeviceType>
+			<pudyn:DriverType>ePrint</pudyn:DriverType>
+		</pudyn:TotalUsage>
+		<pudyn:TotalUsage>
+			<pudyn:Counter>
+				<pudyn:TotalImpressions PEID="36025">0</pudyn:TotalImpressions>
+			</pudyn:Counter>
+			<pudyn:RemoteDeviceType>Windows</pudyn:RemoteDeviceType>
+			<pudyn:DriverType>inOS</pudyn:DriverType>
+		</pudyn:TotalUsage>
+		<pudyn:TotalUsage>
+			<pudyn:Counter>
+				<pudyn:TotalImpressions PEID="36026">2874</pudyn:TotalImpressions>
+			</pudyn:Counter>
+			<pudyn:RemoteDeviceType>Windows</pudyn:RemoteDeviceType>
+			<pudyn:DriverType>discrete</pudyn:DriverType>
+		</pudyn:TotalUsage>
+		<pudyn:TotalUsage>
+			<pudyn:Counter>
+				<pudyn:TotalImpressions PEID="36028">0</pudyn:TotalImpressions>
+			</pudyn:Counter>
+			<pudyn:RemoteDeviceType>Windows</pudyn:RemoteDeviceType>
+			<pudyn:DriverType>UniversalPrintDriver</pudyn:DriverType>
+		</pudyn:TotalUsage>
+		<pudyn:TotalUsage>
+			<pudyn:Counter>
+				<pudyn:TotalImpressions PEID="36027">0</pudyn:TotalImpressions>
+			</pudyn:Counter>
+			<pudyn:RemoteDeviceType>OSX</pudyn:RemoteDeviceType>
+			<pudyn:DriverType>inOS</pudyn:DriverType>
+		</pudyn:TotalUsage>
+		<pudyn:TotalUsage>
+			<pudyn:Counter>
+				<pudyn:TotalImpressions PEID="36032">0</pudyn:TotalImpressions>
+			</pudyn:Counter>
+			<pudyn:RemoteDeviceType>Chrome</pudyn:RemoteDeviceType>
+		</pudyn:TotalUsage>
+		<pudyn:TotalUsage>
+			<pudyn:Counter>
+				<pudyn:TotalImpressions PEID="36023">0</pudyn:TotalImpressions>
+			</pudyn:Counter>
+			<pudyn:RemoteDeviceType>samsung</pudyn:RemoteDeviceType>
+		</pudyn:TotalUsage>
+		<pudyn:DocumentUsage>
+			<pudyn:Counter>
+				<pudyn:TotalImpressions PEID="36017">5</pudyn:TotalImpressions>
+			</pudyn:Counter>
+			<pudyn:RemoteDeviceType>OSX</pudyn:RemoteDeviceType>
+		</pudyn:DocumentUsage>
+		<pudyn:DocumentUsage>
+			<pudyn:Counter>
+				<pudyn:TotalImpressions PEID="36018">0</pudyn:TotalImpressions>
+			</pudyn:Counter>
+			<pudyn:RemoteDeviceType>iOS</pudyn:RemoteDeviceType>
+		</pudyn:DocumentUsage>
+		<pudyn:DocumentUsage>
+			<pudyn:Counter>
+				<pudyn:TotalImpressions PEID="36021">154</pudyn:TotalImpressions>
+			</pudyn:Counter>
+			<pudyn:RemoteDeviceType>Android</pudyn:RemoteDeviceType>
+		</pudyn:DocumentUsage>
+		<pudyn:PhotoUsage>
+			<pudyn:Counter>
+				<pudyn:TotalImpressions PEID="36019">0</pudyn:TotalImpressions>
+			</pudyn:Counter>
+			<pudyn:RemoteDeviceType>OSX</pudyn:RemoteDeviceType>
+		</pudyn:PhotoUsage>
+		<pudyn:PhotoUsage>
+			<pudyn:Counter>
+				<pudyn:TotalImpressions PEID="36020">0</pudyn:TotalImpressions>
+			</pudyn:Counter>
+			<pudyn:RemoteDeviceType>iOS</pudyn:RemoteDeviceType>
+		</pudyn:PhotoUsage>
+		<pudyn:PhotoUsage>
+			<pudyn:Counter>
+				<pudyn:TotalImpressions PEID="36022">5</pudyn:TotalImpressions>
+			</pudyn:Counter>
+			<pudyn:RemoteDeviceType>Android</pudyn:RemoteDeviceType>
+		</pudyn:PhotoUsage>
+	</pudyn:MobileApplicationSubunit>
+</pudyn:ProductUsageDyn>
+
+
+===== CDM_SUPPLIES_PUBLIC (/cdm/supply/v1/suppliesPublic) [HTTP 404] =====
+<html>
+<head><title>404 Not Found</title></head>
+<body bgcolor="white">
+<center><h1>404 Not Found</h1></center>
+</body>
+</html>
+
+
+===== CDM_SUPPLIES_PRIVATE (/cdm/supply/v1/suppliesPrivate) [HTTP 404] =====
+<html>
+<head><title>404 Not Found</title></head>
+<body bgcolor="white">
+<center><h1>404 Not Found</h1></center>
+</body>
+</html>
+

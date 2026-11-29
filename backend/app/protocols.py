@@ -135,6 +135,28 @@ def parse_consumables(config_xml: str, usage_xml: str = "") -> list[ConsumableIt
     return [_project_consumable(node, usage_by_station) for node in _iter_elements(root, "ConsumableInfo")]
 
 
+_DEFAULT_BLACK_NL_PER_DROP = 10.0
+_DEFAULT_COLOR_NL_PER_DROP = 6.0
+
+
+def parse_ink_calibration(usage_xml: str) -> tuple[float, float]:
+    """Derive per-drop nanoliter calibration for Black and Color channels.
+
+    Hoare Triple:
+        {P}: usage_xml is ProductUsageDyn XML (possibly empty).
+        C:   Divide PonyExpress microliter totals (PEID 64107/64109) by channel drop sums.
+        {Q}: Returns (black_nl_per_drop, color_nl_per_drop) clamped to [1.0, 50.0].
+    """
+    root = _safe_parse_xml(usage_xml)
+    if root is None:
+        return _DEFAULT_BLACK_NL_PER_DROP, _DEFAULT_COLOR_NL_PER_DROP
+    black_ul, color_ul = _extract_pe_ink_microliters(root)
+    black_drops, color_drops = _sum_channel_drops(root)
+    black_nl = _calc_nl_per_drop(black_ul, black_drops, _DEFAULT_BLACK_NL_PER_DROP)
+    color_nl = _calc_nl_per_drop(color_ul, color_drops, _DEFAULT_COLOR_NL_PER_DROP)
+    return black_nl, color_nl
+
+
 def parse_status(xml_text: str) -> PrinterStatus:
     """Extract deduplicated status categories and detailed alerts from ProductStatusDyn XML.
 
@@ -528,3 +550,34 @@ def _as_opt_int(val: object) -> int | None:
 
 def _as_opt_float(val: object) -> float | None:
     return val if isinstance(val, (int, float)) else None
+
+
+def _extract_pe_ink_microliters(root: ET.Element) -> tuple[int, int]:
+    counters = {
+        node.attrib.get("PEID", ""): _parse_optional_int((node.text or "").strip()) or 0
+        for node in _iter_elements(root, "PECounter")
+    }
+    return counters.get("64107", 0), counters.get("64109", 0)
+
+
+def _sum_channel_drops(root: ET.Element) -> tuple[int, int]:
+    black_drops, color_drops = 0, 0
+    # Loop invariant: black_drops and color_drops hold summed print+service drops for visited channels.
+    for node in _iter_elements(root, "Consumable"):
+        drops = _sum_node_drops(node)
+        is_black = _find_text(node, "MarkerColor").lower() == "black"
+        black_drops += drops if is_black else 0
+        color_drops += 0 if is_black else drops
+    return black_drops, color_drops
+
+
+def _sum_node_drops(node: ET.Element) -> int:
+    hp_drops, svc_drops = _extract_drop_counts(node)
+    return (hp_drops or 0) + (svc_drops or 0)
+
+
+def _calc_nl_per_drop(microliters: int, drops: int, fallback: float) -> float:
+    if microliters <= 0 or drops <= 0:
+        return fallback
+    raw_nl = (microliters * 1000.0) / drops
+    return max(1.0, min(50.0, raw_nl))

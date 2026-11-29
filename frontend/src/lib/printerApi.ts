@@ -8,6 +8,8 @@ import type {
   RawEndpointResult,
   ScanFileResult,
   ScanJobOptions,
+  ConsumableItem,
+  VirtualInkCalibratePayload
 } from "@/types/printer";
 
 interface NdjsonScanMessage {
@@ -31,6 +33,11 @@ export interface PrinterApiClient {
   ): Promise<ScanFileResult[]>;
   submitPrint(file: File, options: PrintJobOptions): Promise<PrintJobResult>;
   inspectRaw(path: string): Promise<RawEndpointResult>;
+  calibrateVirtualInk(
+    station: string,
+    payload: VirtualInkCalibratePayload
+  ): Promise<ConsumableItem[]>;
+  clearVirtualInk(station: string): Promise<ConsumableItem[]>;
 }
 
 export class HttpPrinterApiClient implements PrinterApiClient {
@@ -456,6 +463,52 @@ export class HttpPrinterApiClient implements PrinterApiClient {
     } catch {
       return response.statusText || `HTTP ${response.status}`;
     }
+  }
+
+  /**
+   * Record a cartridge swap or manual ink calibration baseline for a slot.
+   *
+   * Hoare Triple:
+   *   {P}: station identifies an ink slot; payload has starting_pct in 0..100.
+   *   C:   PUT JSON payload to /ink/virtual/{station}.
+   *   {Q}: Returns updated ConsumableItem list or throws Error on failure.
+   *
+   * @param station Printer cartridge station ID ("1"-"4").
+   * @param payload Tank capacity and starting percentage.
+   * @returns Refreshed ConsumableItem array including virtual_gauge.
+   * @throws Error when the backend rejects the calibration request.
+   */
+  async calibrateVirtualInk(
+    station: string,
+    payload: VirtualInkCalibratePayload
+  ): Promise<ConsumableItem[]> {
+    const encoded = encodeURIComponent(station);
+    const response = await fetch(`${this.apiPrefix}/ink/virtual/${encoded}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    return this.parseJsonOrThrow<ConsumableItem[]>(response);
+  }
+
+  /**
+   * Remove a virtual ink override for a cartridge slot.
+   *
+   * Hoare Triple:
+   *   {P}: station identifies an ink slot.
+   *   C:   DELETE /ink/virtual/{station}.
+   *   {Q}: Returns updated ConsumableItem list falling back to chip telemetry.
+   *
+   * @param station Printer cartridge station ID ("1"-"4").
+   * @returns Refreshed ConsumableItem array.
+   * @throws Error when the backend request fails.
+   */
+  async clearVirtualInk(station: string): Promise<ConsumableItem[]> {
+    const encoded = encodeURIComponent(station);
+    const response = await fetch(`${this.apiPrefix}/ink/virtual/${encoded}`, {
+      method: "DELETE",
+    });
+    return this.parseJsonOrThrow<ConsumableItem[]>(response);
   }
 }
 

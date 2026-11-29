@@ -2,7 +2,11 @@
 
 import { useState } from "react";
 import { OfficeJetVector } from "@/components/PrinterVectors";
-import type { ConsumableItem, DashboardData } from "@/types/printer";
+import type {
+  ConsumableItem,
+  DashboardData,
+  VirtualInkCalibratePayload,
+} from "@/types/printer";
 
 const INK_THEME: Record<string, { name: string; bar: string; ring: string }> = {
   C: { name: "Cyan", bar: "bg-cyan-400", ring: "border-cyan-500/30" },
@@ -16,9 +20,18 @@ interface OverviewPanelProps {
   isOnline: boolean;
   errors: string[];
   compact?: boolean;
+  onCalibrateInk: (station: string, payload: VirtualInkCalibratePayload) => Promise<void>;
+  onClearVirtualInk: (station: string) => Promise<void>;
 }
 
-export function OverviewPanel({ dashboard, isOnline, errors, compact = false }: OverviewPanelProps) {
+export function OverviewPanel({
+  dashboard,
+  isOnline,
+  errors,
+  compact = false,
+  onCalibrateInk,
+  onClearVirtualInk,
+}: OverviewPanelProps) {
   const [usePhoto, setUsePhoto] = useState(false);
   const { device, consumables, status, usage, scanner } = dashboard;
   const inks = consumables.filter((c) => !c.is_printhead);
@@ -107,7 +120,12 @@ export function OverviewPanel({ dashboard, isOnline, errors, compact = false }: 
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {inks.map((item, idx) => (
-              <InkCartridgeCard key={`${item.label}-${idx}`} item={item} />
+              <InkCartridgeCard
+                key={`${item.station || item.label}-${idx}`}
+                item={item}
+                onCalibrate={onCalibrateInk}
+                onClear={onClearVirtualInk}
+              />
             ))}
           </div>
 
@@ -213,41 +231,185 @@ export function OverviewPanel({ dashboard, isOnline, errors, compact = false }: 
   );
 }
 
-function InkCartridgeCard({ item }: { item: ConsumableItem }) {
+function InkCartridgeCard({
+  item,
+  onCalibrate,
+  onClear,
+}: {
+  item: ConsumableItem;
+  onCalibrate: (station: string, payload: VirtualInkCalibratePayload) => Promise<void>;
+  onClear: (station: string) => Promise<void>;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [errMsg, setErrMsg] = useState("");
+  const [capInput, setCapInput] = useState(String(item.virtual_gauge?.capacity_ml ?? item.capacity_ml ?? 10.4));
+  const [pctInput, setPctInput] = useState("100");
+
   const key = item.label.trim().charAt(0).toUpperCase();
   const theme = INK_THEME[key] ?? { name: item.label, bar: "bg-sky-400", ring: "border-slate-700" };
-  const pct = item.level ?? 0;
-  const unreported = item.level === null;
+  const vg = item.virtual_gauge;
+  const displayPct = vg ? vg.estimated_pct : item.level;
+  const unreported = displayPct === null;
+
+  function openEditor() {
+    setCapInput(String(vg?.capacity_ml ?? item.capacity_ml ?? 10.4));
+    setPctInput(vg ? String(vg.estimated_pct) : "100");
+    setErrMsg("");
+    setEditing((prev) => !prev);
+  }
+
+  async function handleSave() {
+    const capacity = Number(capInput);
+    const startingPct = Math.max(0, Math.min(100, Math.round(Number(pctInput))));
+    if (!Number.isFinite(capacity) || capacity <= 0.5) {
+      setErrMsg("Enter a valid mL capacity.");
+      return;
+    }
+    setSaving(true);
+    setErrMsg("");
+    try {
+      await onCalibrate(item.station, { capacity_ml: capacity, starting_pct: startingPct });
+      setEditing(false);
+    } catch (error) {
+      setErrMsg(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleClear() {
+    setSaving(true);
+    setErrMsg("");
+    try {
+      await onClear(item.station);
+      setEditing(false);
+    } catch (error) {
+      setErrMsg(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSaving(false);
+    }
+  }
 
   return (
     <div className={`rounded-xl border ${theme.ring} bg-slate-950/70 p-3`}>
-      <div className="flex items-center justify-between mb-1.5">
-        <div className="flex items-center gap-2">
-          <span className={`h-2.5 w-2.5 rounded-full ${theme.bar}`} />
-          <span className="text-sm font-semibold text-slate-100">{theme.name}</span>
+      <div className="flex items-center justify-between gap-2 mb-1.5">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${theme.bar}`} />
+          <span className="text-sm font-semibold text-slate-100 truncate">{theme.name}</span>
           {item.product_number && (
             <span className="font-mono text-[10px] text-slate-500">{item.product_number}</span>
           )}
         </div>
-        <span className="font-mono text-sm font-semibold text-white">
-          {unreported ? "N/A" : `${item.level}%`}
-        </span>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {vg && (
+            <span
+              className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-sky-300"
+              title={`Drop-tracked (${vg.nl_per_drop} nL/count · ${vg.used_ml} mL used since swap)`}
+            >
+              EST
+            </span>
+          )}
+          <span className="font-mono text-sm font-semibold text-white">
+            {unreported ? "N/A" : `${vg ? "~" : ""}${displayPct}%`}
+          </span>
+          {item.station && (
+            <button
+              type="button"
+              onClick={openEditor}
+              title="Mark cartridge swapped or calibrate virtual ink level"
+              className={`rounded-md p-1 text-[11px] transition ${
+                editing
+                  ? "bg-sky-500/20 text-sky-300"
+                  : "text-slate-500 hover:bg-slate-800 hover:text-sky-300"
+              }`}
+            >
+              <i className="fa-solid fa-arrows-rotate" />
+            </button>
+          )}
+        </div>
       </div>
 
       <div className={`h-2 w-full overflow-hidden rounded-full bg-slate-800 ${unreported ? "ink-hatch" : ""}`}>
-        <div className={`h-full rounded-full transition-all duration-300 ${theme.bar}`} style={{ width: `${pct}%` }} />
+        <div
+          className={`h-full rounded-full transition-all duration-300 ${theme.bar}`}
+          style={{ width: `${displayPct ?? 0}%` }}
+        />
       </div>
 
       <div className="mt-2 flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-400">
         <span>
           {humanize(item.state)}
-          {item.raw_level !== null ? ` · Raw ${item.raw_level}%` : ""}
+          {!vg && item.raw_level !== null ? ` · Raw ${item.raw_level}%` : ""}
         </span>
         <span className="font-mono text-slate-500">
-          {item.capacity_ml ? `${item.capacity_ml} mL` : ""}
+          {vg
+            ? `${vg.remaining_ml.toFixed(1)}/${vg.capacity_ml.toFixed(1)} mL`
+            : item.capacity_ml
+              ? `${item.capacity_ml} mL`
+              : ""}
           {item.hp_drops ? ` · ${(item.hp_drops / 1_000_000).toFixed(1)}M` : ""}
         </span>
       </div>
+
+      {editing && (
+        <div className="mt-2.5 pt-2.5 border-t border-slate-800 space-y-2 text-[11px]">
+          <div className="grid grid-cols-2 gap-2">
+            <label className="flex flex-col gap-1 text-slate-400">
+              <span>Current %</span>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                value={pctInput}
+                onChange={(e) => setPctInput(e.target.value)}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-xs text-slate-100"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-slate-400">
+              <span>Tank (mL)</span>
+              <input
+                type="number"
+                min={1}
+                max={250}
+                step="0.1"
+                value={capInput}
+                onChange={(e) => setCapInput(e.target.value)}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-xs text-slate-100"
+              />
+            </label>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void handleSave()}
+              className="rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 px-2.5 py-1 font-semibold text-slate-950"
+            >
+              {saving ? "Saving..." : "Save Baseline"}
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => setPctInput("100")}
+              className="rounded-lg border border-slate-700 bg-slate-900 hover:border-slate-500 px-2 py-1 text-slate-300"
+            >
+              100% Full
+            </button>
+            {vg && (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleClear()}
+                className="ml-auto rounded-lg border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 px-2 py-1 text-rose-300"
+              >
+                Use Chip
+              </button>
+            )}
+          </div>
+          {errMsg && <p className="font-mono text-[10px] text-rose-300">{errMsg}</p>}
+        </div>
+      )}
     </div>
   );
 }

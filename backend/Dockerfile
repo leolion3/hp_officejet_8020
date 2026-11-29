@@ -17,7 +17,9 @@ WORKDIR /srv
 COPY --from=builder /srv/.venv /srv/.venv
 COPY app ./app
 
-RUN useradd --system --no-create-home --uid 10001 appuser
+RUN useradd --system --no-create-home --uid 10001 appuser \
+    && mkdir -p /app/data \
+    && chown -R appuser:appuser /app/data
 USER appuser
 
 EXPOSE 8000

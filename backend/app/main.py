@@ -19,7 +19,10 @@ from app.auth import HpAdaptiveAuth
 from app.config import PrinterSettings, load_settings
 from app.exceptions import PrinterGatewayError, PrinterValidationError
 from app.gateway import HpPrinterGateway, PrinterGateway
+from pathlib import Path
+from app.ink_store import JsonVirtualInkStore
 from app.schemas import (
+    ConsumableItem,
     DashboardResponse,
     DeviceInfo,
     HealthResponse,
@@ -29,6 +32,7 @@ from app.schemas import (
     QuietModeUpdateRequest,
     RawEndpointResponse,
     ScanJobOptions,
+    VirtualInkCalibrateRequest,
 )
 from app.control_gateway import HpControlGateway
 from app.control_routes import control_router
@@ -61,7 +65,8 @@ def _build_lifespan(settings: PrinterSettings):
     async def _lifespan(application: FastAPI) -> AsyncIterator[None]:
         client = _create_http_client(settings)
         throttle = asyncio.Semaphore(settings.printer_max_concurrency)
-        application.state.gateway = HpPrinterGateway(settings, client, throttle)
+        ink_store = JsonVirtualInkStore(Path(settings.data_dir) / "virtual_ink.json")
+        application.state.gateway = HpPrinterGateway(settings, client, throttle, ink_store)
         application.state.control_gateway = HpControlGateway(settings, client, throttle)
         try:
             yield
@@ -82,6 +87,17 @@ def _register_exception_handlers(application: FastAPI) -> None:
 
 
 def _register_api_routes(application: FastAPI, settings: PrinterSettings) -> None:
+
+    @application.put("/api/ink/virtual/{station}", response_model=list[ConsumableItem])
+    async def calibrate_virtual_ink(
+        request: Request, station: str, payload: VirtualInkCalibrateRequest
+    ) -> list[ConsumableItem]:
+        return await _resolve_gateway(request).calibrate_virtual_ink(station, payload)
+
+    @application.delete("/api/ink/virtual/{station}", response_model=list[ConsumableItem])
+    async def clear_virtual_ink(request: Request, station: str) -> list[ConsumableItem]:
+        return await _resolve_gateway(request).clear_virtual_ink(station)
+    
     @application.get("/api/health/live", response_model=HealthResponse)
     async def liveness() -> HealthResponse:
         return HealthResponse(status="ok")

@@ -30,6 +30,7 @@ class PrinterSettings(BaseSettings):
     scan_timeout_sec: float = Field(default=150.0, gt=0.0)
     print_timeout_sec: float = Field(default=45.0, gt=0.0)
     max_upload_bytes: int = Field(default=50 * 1024 * 1024, ge=1024)
+    data_dir: str = Field(default="/app/data")
     log_level: str = Field(default="INFO")
 
     @property

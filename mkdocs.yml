@@ -24,7 +24,9 @@ theme:
     - content.code.copy
     - navigation.instant
     - navigation.top
+    - navigation.tracking
     - toc.integrate
+    - toc.follow
 
 extra:
   social:
@@ -54,6 +56,12 @@ markdown_extensions:
   - pymdownx.keys
   - attr_list
   - md_in_html
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
 
 nav:
   - Overview: index.md

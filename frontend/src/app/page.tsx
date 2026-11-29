@@ -15,7 +15,7 @@ import { TAB_META, TopBar, type WorkspaceTab } from "@/components/TopBar";
 import { controlApi } from "@/lib/controlApi";
 import { printerApi } from "@/lib/printerApi";
 import type { ControlSnapshot } from "@/types/control";
-import type { DashboardData, LiveStatusData, QuietModePayload } from "@/types/printer";
+import type { DashboardData, LiveStatusData, QuietModePayload, VirtualInkCalibratePayload } from "@/types/printer";
 
 const MAX_SPLIT_TABS = 3;
 
@@ -220,6 +220,16 @@ export default function HomePage() {
     }
   }
 
+  async function calibrateVirtualInk(station: string, payload: VirtualInkCalibratePayload) {
+    const consumables = await printerApi.calibrateVirtualInk(station, payload);
+    setDashboard((prev) => ({ ...prev, consumables }));
+  }
+
+  async function clearVirtualInk(station: string) {
+    const consumables = await printerApi.clearVirtualInk(station);
+    setDashboard((prev) => ({ ...prev, consumables }));
+  }
+
   function quickToggleQuiet() {
     const dev = dashboard.device;
     void saveQuietMode({
@@ -244,6 +254,8 @@ export default function HomePage() {
             isOnline={!fetchError && snapshotCount > 0}
             errors={errors}
             compact={isMultiPane}
+            onCalibrateInk={calibrateVirtualInk}
+            onClearVirtualInk={clearVirtualInk}
           />
         );
       case "system":

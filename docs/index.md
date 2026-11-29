@@ -9,11 +9,12 @@ hide:
 
 A self-hosted, cloud-free replacement for HP's Embedded Web Server and HP Smart—combining a reactive local web cockpit with a transparent **IPP 2.0 & eSCL network proxy** for macOS, Windows, Linux, Android, and iOS.
 
-<div class="hero-actions" markdown>
+<div class="hero-actions" markdown="span">
 [Get Started](getting-started/installation.md){ .md-button .md-button--primary }
 [OS Network Setup](guides/os-setup.md){ .md-button }
 [GitHub Repo](https://github.com/leolion3/hp_officejet_8020){ .md-button }
 </div>
+
 </div>
 
 ![Overview Dashboard](screenshots/overview.png){ .shot }

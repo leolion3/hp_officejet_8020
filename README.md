@@ -113,6 +113,9 @@ services:
       PRINTER_MAX_CONCURRENCY: "${PRINTER_MAX_CONCURRENCY:-2}"
       PRINTER_MAX_CONNECTIONS: "${PRINTER_MAX_CONNECTIONS:-10}"
       LOG_LEVEL: "${LOG_LEVEL:-INFO}"
+      DATA_DIR: "/app/data"
+    volumes:
+      - hp_data:/app/data
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('[http://127.0.0.1:8000/api/health/live](http://127.0.0.1:8000/api/health/live)', timeout=3)"]
       interval: 10s
@@ -148,6 +151,7 @@ networks:
 
 volumes:
   hp_certs:
+  hp_data:
 ```
 
 3. **Start the stack:**

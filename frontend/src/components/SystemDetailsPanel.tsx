@@ -255,6 +255,14 @@ function ExtendedCartridgeCard({
     ["Unique ID", item.unique_id || "--"],
   ];
 
+  if (item.virtual_gauge) {
+    const vg = item.virtual_gauge;
+    details.push([
+      "Virtual Gauge",
+      `~${vg.estimated_pct}% (${vg.remaining_ml}/${vg.capacity_ml} mL · ${vg.drops_used.toLocaleString()} drops @ ${vg.nl_per_drop} nL)`,
+    ]);
+  }
+
   return (
     <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-4">
       <div className="flex items-center justify-between gap-2 mb-3">

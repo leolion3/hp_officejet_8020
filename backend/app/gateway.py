@@ -23,11 +23,18 @@ from app.ipp import (
     rewrite_ipp_printer_uri,
 )
 from app.media import prepare_print_document, process_scan_pages
+from app.ink_store import (
+    VirtualInkBaseline,
+    VirtualInkStore,
+    apply_virtual_gauges,
+    total_channel_drops,
+)
 from app.protocols import (
     build_escl_scan_xml,
     build_quiet_mode_xml,
     parse_consumables,
     parse_device_info,
+    parse_ink_calibration,
     parse_scanner_capabilities,
     parse_scanner_state,
     parse_status,
@@ -35,6 +42,7 @@ from app.protocols import (
     parse_usage,
 )
 from app.schemas import (
+    ConsumableItem,
     DashboardResponse,
     DeviceInfo,
     IppJobInfo,
@@ -44,6 +52,7 @@ from app.schemas import (
     QuietModeUpdateRequest,
     RawEndpointResponse,
     ScanJobOptions,
+    VirtualInkCalibrateRequest,
 )
 
 logger = logging.getLogger(__name__)
@@ -59,6 +68,12 @@ _MAX_ADF_PAGES = 50
 
 class PrinterGateway(Protocol):
     """Public module boundary consumed by the HTTP API layer."""
+
+    async def calibrate_virtual_ink(
+        self, station: str, payload: VirtualInkCalibrateRequest
+    ) -> list[ConsumableItem]: ...
+
+    async def clear_virtual_ink(self, station: str) -> list[ConsumableItem]: ...
 
     async def fetch_dashboard(self) -> DashboardResponse: ...
 
@@ -97,24 +112,27 @@ class HpPrinterGateway:
         settings: PrinterSettings,
         client: httpx.AsyncClient,
         throttle: asyncio.Semaphore,
+        ink_store: VirtualInkStore,
     ) -> None:
         self._settings = settings
         self._client = client
         self._throttle = throttle
+        self._ink_store = ink_store
 
     async def fetch_dashboard(self) -> DashboardResponse:
-        """Auto-fetch all 6 LEDM and eSCL XML resources concurrently.
+        """Auto-fetch all 6 LEDM and eSCL XML resources concurrently with virtual ink baselines.
 
         Hoare Triple:
-            {P}: Gateway configured with valid local printer URLs.
-            C:   Issue throttled parallel GETs and merge telemetry across XMLs.
+            {P}: Gateway configured with valid local printer URLs and ink_store.
+            C:   Issue throttled parallel GETs, load virtual baselines, and merge telemetry.
             {Q}: Returns complete DashboardResponse with extended device/supply telemetry.
         """
         targets = self._dashboard_targets()
-        results = await asyncio.gather(
-            *(self._fetch_optional_text(base, path) for base, path in targets)
+        results, baselines = await asyncio.gather(
+            asyncio.gather(*(self._fetch_optional_text(base, path) for base, path in targets)),
+            self._ink_store.load_all(),
         )
-        return self._assemble_dashboard(targets, results)
+        return self._assemble_dashboard(targets, list(results), baselines)
 
     async def fetch_live_status(self) -> LiveStatusResponse:
         """Concurrently query IPP print queue, LEDM status, and eSCL scanner status.
@@ -309,26 +327,88 @@ class HpPrinterGateway:
         )
 
     def _assemble_dashboard(
-        self, targets: tuple[tuple[str, str], ...], results: list[tuple[str, str | None]]
+        self,
+        targets: tuple[tuple[str, str], ...],
+        results: list[tuple[str, str | None]],
+        baselines: dict[str, VirtualInkBaseline],
     ) -> DashboardResponse:
         bodies = {path: body for (_, path), (body, _) in zip(targets, results)}
         snapshots = {path: body for path, body in bodies.items() if body}
         errors = [err for _, err in results if err is not None]
         consumable_xml = bodies["/DevMgmt/ConsumableConfigDyn.xml"]
         usage_xml = bodies["/DevMgmt/ProductUsageDyn.xml"]
+        consumables = apply_virtual_gauges(
+            parse_consumables(consumable_xml, usage_xml),
+            baselines,
+            parse_ink_calibration(usage_xml),
+        )
         return DashboardResponse(
             printer_url=self._settings.base_url,
             fetched_at=datetime.now(timezone.utc).isoformat(),
             device=parse_device_info(bodies["/DevMgmt/ProductConfigDyn.xml"]),
             supply_system=parse_supply_system(consumable_xml),
             status=parse_status(bodies["/DevMgmt/ProductStatusDyn.xml"]),
-            consumables=parse_consumables(consumable_xml, usage_xml),
+            consumables=consumables,
             usage=parse_usage(usage_xml),
             scanner=parse_scanner_state(bodies["/eSCL/ScannerStatus"]),
             capabilities=parse_scanner_capabilities(bodies["/eSCL/ScannerCapabilities"]),
             raw_snapshots=snapshots,
             errors=errors,
         )
+
+    async def calibrate_virtual_ink(
+        self, station: str, payload: VirtualInkCalibrateRequest
+    ) -> list[ConsumableItem]:
+        """Record current printer drop counts as the virtual gauge baseline for a slot.
+
+        Hoare Triple:
+            {P}: station identifies an ink slot; payload has valid starting_pct and optional capacity_ml.
+            C:   Fetch live ConsumableConfigDyn & ProductUsageDyn, save slot baseline, recompute gauges.
+            {Q}: Returns updated list of ConsumableItem with virtual_gauge populated.
+        """
+        consumables, calibration = await self._fetch_fresh_consumables()
+        target = self._require_ink_slot(consumables, station)
+        baseline = VirtualInkBaseline(
+            station=target.station,
+            label=target.label,
+            baseline_drops=total_channel_drops(target),
+            capacity_ml=payload.capacity_ml or target.capacity_ml or 10.4,
+            starting_pct=payload.starting_pct,
+            calibrated_at=datetime.now(timezone.utc).isoformat(),
+        )
+        baselines = await self._ink_store.save_slot(baseline)
+        return apply_virtual_gauges(consumables, baselines, calibration)
+
+    async def clear_virtual_ink(self, station: str) -> list[ConsumableItem]:
+        """Clear a slot's virtual ink override and return fresh chip telemetry.
+
+        Hoare Triple:
+            {P}: station is a slot identifier string.
+            C:   Delete persisted slot baseline and re-fetch live consumables.
+            {Q}: Returns updated list of ConsumableItem without virtual_gauge on that slot.
+        """
+        consumables, calibration = await self._fetch_fresh_consumables()
+        self._require_ink_slot(consumables, station)
+        baselines = await self._ink_store.delete_slot(station)
+        return apply_virtual_gauges(consumables, baselines, calibration)
+
+
+    async def _fetch_fresh_consumables(self) -> tuple[list[ConsumableItem], tuple[float, float]]:
+        cfg_res, usage_res = await asyncio.gather(
+            self._fetch_optional_text(self._settings.base_url, "/DevMgmt/ConsumableConfigDyn.xml"),
+            self._fetch_optional_text(self._settings.base_url, "/DevMgmt/ProductUsageDyn.xml"),
+        )
+        if not cfg_res[0] or not usage_res[0]:
+            raise PrinterGatewayError("Unable to read live cartridge counters from printer.")
+        return parse_consumables(cfg_res[0], usage_res[0]), parse_ink_calibration(usage_res[0])
+
+    @staticmethod
+    def _require_ink_slot(consumables: list[ConsumableItem], station: str) -> ConsumableItem:
+        match = next((c for c in consumables if not c.is_printhead and c.station == station), None)
+        if match is None:
+            raise PrinterValidationError(f"Unknown ink cartridge slot '{station}'.")
+        return match
+    
 
     async def _create_escl_job(self, xml_body: bytes) -> str:
         url = f"{self._settings.escl_base_url}/eSCL/ScanJobs"
