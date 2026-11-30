@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://leolion3.github.io/hp_officejet_8020/sitemap.xml

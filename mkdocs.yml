@@ -2,6 +2,7 @@ site_name: HP OfficeJet Pro 8020
 site_url: https://leolion3.github.io/hp_officejet_8020/
 site_description: Self-hosted local web UI and IPP/eSCL network proxy for the HP OfficeJet Pro 8020 series.
 repo_url: https://github.com/leolion3/hp_officejet_8020
+site_author: Leonard Haddad
 repo_name: hp_officejet_8020
 copyright: 'Built by <a href="https://leonardhaddad.com" target="_blank" rel="noopener">Leonard Haddad</a> — <a href="https://leonardhaddad.com" target="_blank" rel="noopener">More Projects</a>'
 
@@ -10,6 +11,7 @@ plugins:
 
 theme:
   name: material
+  custom_dir: overrides
   icon:
     logo: material/printer-pos
     repo: fontawesome/brands/github
