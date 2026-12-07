@@ -29,19 +29,22 @@ const PROTOCOL_KEYS: Array<{ key: keyof NetAppsConfig; label: string }> = [
 export function NetworkSecurityPanel({ api, snapshot, onRefresh }: NetworkSecurityPanelProps) {
   const [net, setNet] = useState<NetAppsConfig>(snapshot.net_apps);
   const [fw, setFw] = useState<FirmwareControlInfo>(snapshot.firmware);
+  const [dirtyNet, setDirtyNet] = useState(false);
+  const [dirtyFw, setDirtyFw] = useState(false);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
-    setNet(snapshot.net_apps);
-    setFw(snapshot.firmware);
-  }, [snapshot]);
+    if (!dirtyNet) setNet(snapshot.net_apps);
+    if (!dirtyFw) setFw(snapshot.firmware);
+  }, [snapshot, dirtyNet, dirtyFw]);
 
-  async function runSave(fn: () => Promise<{ message: string }>) {
+  async function runSave(fn: () => Promise<{ message: string }>, onSuccess?: () => void) {
     setBusy(true);
     setToast(null);
     try {
       const res = await fn();
+      onSuccess?.();
       setToast({ ok: true, text: res.message });
       await onRefresh();
     } catch (err) {
@@ -55,7 +58,7 @@ export function NetworkSecurityPanel({ api, snapshot, onRefresh }: NetworkSecuri
     <div className="space-y-5">
       {toast && (
         <div
-          className={`rounded-xl border px-4 py-2.5 font-mono text-xs ${
+          className={`rounded-xl border px-4 py-2.5 font-mono text-xs break-words ${
             toast.ok
               ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
               : "border-rose-500/40 bg-rose-500/10 text-rose-300"
@@ -68,8 +71,8 @@ export function NetworkSecurityPanel({ api, snapshot, onRefresh }: NetworkSecuri
       {/* Adapters Grid */}
       <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {snapshot.adapters.map((adp) => (
-          <div key={adp.name} className="rounded-2xl border border-slate-800 bg-slate-900/75 p-5">
-            <div className="flex items-center justify-between mb-3">
+          <div key={adp.name} className="min-w-0 rounded-2xl border border-slate-800 bg-slate-900/75 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <div className="flex items-center gap-2">
                 <i
                   className={`fa-solid ${
@@ -123,22 +126,25 @@ export function NetworkSecurityPanel({ api, snapshot, onRefresh }: NetworkSecuri
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <label className="flex flex-col gap-1 text-xs text-slate-400">
+          <label className="flex flex-col gap-1 text-xs text-slate-400 min-w-0">
             <span>Hostname</span>
             <input
               type="text"
               value={net.hostname}
-              onChange={(e) => setNet({ ...net, hostname: e.target.value })}
-              className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100"
+              onChange={(e) => {
+                setNet({ ...net, hostname: e.target.value });
+                setDirtyNet(true);
+              }}
+              className="w-full min-w-0 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100"
             />
           </label>
-          <label className="flex flex-col gap-1 text-xs text-slate-400">
+          <label className="flex flex-col gap-1 text-xs text-slate-400 min-w-0">
             <span>mDNS Service Name</span>
             <input
               type="text"
               value={net.service_name}
               readOnly
-              className="rounded-xl border border-slate-800 bg-slate-950/50 px-3 py-2 font-mono text-xs text-slate-400"
+              className="w-full min-w-0 rounded-xl border border-slate-800 bg-slate-950/50 px-3 py-2 font-mono text-xs text-slate-400"
             />
           </label>
         </div>
@@ -150,7 +156,10 @@ export function NetworkSecurityPanel({ api, snapshot, onRefresh }: NetworkSecuri
               <button
                 key={String(key)}
                 type="button"
-                onClick={() => setNet({ ...net, [key]: !active })}
+                onClick={() => {
+                  setNet({ ...net, [key]: !active });
+                  setDirtyNet(true);
+                }}
                 className={`rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
                   active
                     ? "border-sky-500/45 bg-sky-500/15 text-sky-200"
@@ -166,7 +175,7 @@ export function NetworkSecurityPanel({ api, snapshot, onRefresh }: NetworkSecuri
         <button
           type="button"
           disabled={busy}
-          onClick={() => void runSave(() => api.saveNetApps(net))}
+          onClick={() => void runSave(() => api.saveNetApps(net), () => setDirtyNet(false))}
           className="rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-40 px-4 py-2 text-xs font-semibold text-slate-950"
         >
           Save Network Services
@@ -175,8 +184,8 @@ export function NetworkSecurityPanel({ api, snapshot, onRefresh }: NetworkSecuri
 
       {/* Firmware Update Locks + TLS/Security */}
       <section className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/75 p-5 space-y-4">
-          <div className="flex items-center justify-between">
+        <div className="min-w-0 rounded-2xl border border-slate-800 bg-slate-900/75 p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-display text-sm font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-2">
               <i className="fa-solid fa-shield-halved text-amber-400" />
               Firmware Update Locks
@@ -198,7 +207,10 @@ export function NetworkSecurityPanel({ api, snapshot, onRefresh }: NetworkSecuri
                 <button
                   key={field}
                   type="button"
-                  onClick={() => setFw({ ...fw, [field]: !on })}
+                  onClick={() => {
+                    setFw({ ...fw, [field]: !on });
+                    setDirtyFw(true);
+                  }}
                   className={`rounded-xl border px-3 py-1.5 text-xs font-medium ${
                     on
                       ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-200"
@@ -214,14 +226,14 @@ export function NetworkSecurityPanel({ api, snapshot, onRefresh }: NetworkSecuri
           <button
             type="button"
             disabled={busy}
-            onClick={() => void runSave(() => api.saveFirmware(fw))}
+            onClick={() => void runSave(() => api.saveFirmware(fw), () => setDirtyFw(false))}
             className="rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-40 px-4 py-2 text-xs font-semibold text-slate-950"
           >
             Save Firmware Policy
           </button>
         </div>
 
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/75 p-5 space-y-3">
+        <div className="min-w-0 rounded-2xl border border-slate-800 bg-slate-900/75 p-5 space-y-3">
           <h2 className="font-display text-sm font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-2">
             <i className="fa-solid fa-lock text-emerald-400" />
             Security &amp; CDM TLS Stack
@@ -233,7 +245,7 @@ export function NetworkSecurityPanel({ api, snapshot, onRefresh }: NetworkSecuri
           </dl>
           <div className="flex flex-wrap gap-1.5 pt-1">
             {snapshot.security.ciphers.map((c) => (
-              <span key={c} className="rounded-md bg-slate-950 border border-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-400">
+              <span key={c} className="max-w-full break-all rounded-md bg-slate-950 border border-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-400">
                 {c}
               </span>
             ))}
@@ -248,7 +260,7 @@ function Row({ label, val }: { label: string; val: string }) {
   return (
     <div className="py-1.5 flex items-center justify-between gap-3">
       <dt className="text-slate-400 shrink-0">{label}</dt>
-      <dd className="font-mono text-slate-200 text-right truncate" title={val}>
+      <dd className="min-w-0 font-mono text-slate-200 text-right truncate" title={val}>
         {val}
       </dd>
     </div>

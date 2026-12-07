@@ -21,14 +21,16 @@ export function SystemDetailsPanel({
   const [schedEnabled, setSchedEnabled] = useState(device.quiet_schedule_enabled);
   const [startTime, setStartTime] = useState(device.quiet_start_time || "22:00");
   const [stopTime, setStopTime] = useState(device.quiet_stop_time || "08:00");
+  const [quietDirty, setQuietDirty] = useState(false);
   const [expandedRaw, setExpandedRaw] = useState<string | null>(null);
 
   useEffect(() => {
+    if (quietDirty) return;
     setEnabled(device.quiet_mode_enabled);
     setSchedEnabled(device.quiet_schedule_enabled);
     setStartTime(device.quiet_start_time || "22:00");
     setStopTime(device.quiet_stop_time || "08:00");
-  }, [device]);
+  }, [device, quietDirty]);
 
   const inks = consumables.filter((c) => !c.is_printhead);
 
@@ -52,7 +54,10 @@ export function SystemDetailsPanel({
             <span className="text-xs text-slate-400">Quiet Print Mode</span>
             <button
               type="button"
-              onClick={() => setEnabled((v) => !v)}
+              onClick={() => {
+                setEnabled((v) => !v);
+                setQuietDirty(true);
+              }}
               className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold transition ${
                 enabled
                   ? "border-indigo-500 bg-indigo-500/20 text-indigo-200"
@@ -68,7 +73,10 @@ export function SystemDetailsPanel({
             <button
               type="button"
               disabled={!enabled}
-              onClick={() => setSchedEnabled((v) => !v)}
+              onClick={() => {
+                setSchedEnabled((v) => !v);
+                setQuietDirty(true);
+              }}
               className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold transition disabled:opacity-40 ${
                 schedEnabled && enabled
                   ? "border-sky-500 bg-sky-500/20 text-sky-200"
@@ -79,25 +87,31 @@ export function SystemDetailsPanel({
             </button>
           </div>
 
-          <label className="md:col-span-2 flex flex-col gap-1.5 text-xs text-slate-400">
+          <label className="md:col-span-2 flex flex-col gap-1.5 text-xs text-slate-400 min-w-0">
             <span>Start (UTC)</span>
             <input
               type="time"
               value={startTime}
               disabled={!enabled || !schedEnabled}
-              onChange={(e) => setStartTime(e.target.value)}
-              className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 disabled:opacity-40"
+              onChange={(e) => {
+                setStartTime(e.target.value);
+                setQuietDirty(true);
+              }}
+              className="w-full min-w-0 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 disabled:opacity-40"
             />
           </label>
 
-          <label className="md:col-span-2 flex flex-col gap-1.5 text-xs text-slate-400">
+          <label className="md:col-span-2 flex flex-col gap-1.5 text-xs text-slate-400 min-w-0">
             <span>Stop (UTC)</span>
             <input
               type="time"
               value={stopTime}
               disabled={!enabled || !schedEnabled}
-              onChange={(e) => setStopTime(e.target.value)}
-              className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 disabled:opacity-40"
+              onChange={(e) => {
+                setStopTime(e.target.value);
+                setQuietDirty(true);
+              }}
+              className="w-full min-w-0 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 disabled:opacity-40"
             />
           </label>
 
@@ -105,14 +119,15 @@ export function SystemDetailsPanel({
             <button
               type="button"
               disabled={quietBusy}
-              onClick={() =>
+              onClick={() => {
+                setQuietDirty(false);
                 void onSaveQuietMode({
                   enabled,
                   schedule_enabled: schedEnabled,
                   start_time: startTime,
                   stop_time: stopTime,
-                })
-              }
+                });
+              }}
               className="w-full rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 px-4 py-2.5 text-xs font-semibold text-slate-950 transition"
             >
               {quietBusy ? "Applying..." : "Apply"}
@@ -212,7 +227,7 @@ function SpecCard({
   rows: Array<[string, string]>;
 }) {
   return (
-    <div className="rounded-2xl border border-slate-800 bg-slate-900/75 p-5">
+    <div className="min-w-0 rounded-2xl border border-slate-800 bg-slate-900/75 p-5">
       <h2 className="font-display text-sm font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-2 mb-3.5">
         <i className={`fa-solid ${icon} text-sky-400`} />
         {title}
@@ -221,7 +236,7 @@ function SpecCard({
         {rows.map(([label, value]) => (
           <div key={label} className="py-2 flex items-center justify-between gap-4">
             <dt className="text-slate-400 shrink-0">{label}</dt>
-            <dd className="font-mono text-slate-100 text-right truncate" title={value}>
+            <dd className="min-w-0 font-mono text-slate-100 text-right truncate" title={value}>
               {value}
             </dd>
           </div>
@@ -264,9 +279,9 @@ function ExtendedCartridgeCard({
   }
 
   return (
-    <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-4">
-      <div className="flex items-center justify-between gap-2 mb-3">
-        <div className="flex items-center gap-2">
+    <div className="min-w-0 rounded-xl border border-slate-800 bg-slate-950/70 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="font-display text-sm font-bold text-white">Cartridge {item.label}</span>
           <span className="rounded-md bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-sky-300">
             {item.state}
@@ -286,7 +301,7 @@ function ExtendedCartridgeCard({
         {details.map(([k, v]) => (
           <div key={k} className="py-1.5 flex items-center justify-between gap-3">
             <dt className="text-slate-500 shrink-0">{k}</dt>
-            <dd className="font-mono text-slate-200 text-right truncate" title={v}>
+            <dd className="min-w-0 font-mono text-slate-200 text-right truncate" title={v}>
               {v}
             </dd>
           </div>

@@ -71,12 +71,12 @@ export function LiveStatusBar({
           {live.active_print_jobs.map((job) => (
             <div
               key={`ipp-${job.job_id}`}
-              className="inline-flex items-center gap-2 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-sky-200"
+              className="inline-flex max-w-full items-center gap-2 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-sky-200"
             >
-              <i className="fa-solid fa-spinner fa-spin text-[10px]" />
-              <span className="font-semibold">Print #{job.job_id}:</span>
-              <span className="max-w-[180px] truncate">{job.name}</span>
-              <span className="font-mono text-[10px] text-sky-300">{job.state}</span>
+              <i className="fa-solid fa-spinner fa-spin text-[10px] shrink-0" />
+              <span className="font-semibold shrink-0">Print #{job.job_id}:</span>
+              <span className="min-w-0 max-w-[180px] truncate">{job.name}</span>
+              <span className="font-mono text-[10px] text-sky-300 shrink-0">{job.state}</span>
             </div>
           ))}
           {live.active_scan_jobs.map((job) => (
@@ -110,7 +110,7 @@ function StatusPill({
   detail?: string;
 }) {
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0 max-w-full">
       <i className={`fa-solid ${icon} ${active ? "text-sky-400" : "text-slate-500"}`} />
       <span className="text-slate-500">{label}:</span>
       <span

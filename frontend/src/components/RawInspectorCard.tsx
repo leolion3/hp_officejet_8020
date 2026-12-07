@@ -93,14 +93,18 @@ export function RawInspectorCard({ api, rawSnapshots }: RawInspectorCardProps) {
   }
 
   async function handleCopy() {
-    await navigator.clipboard.writeText(output);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
+    try {
+      await navigator.clipboard.writeText(output);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // Clipboard API unavailable in insecure context
+    }
   }
 
   return (
     <section className="rounded-2xl border border-slate-800 bg-slate-900/75 p-5 sm:p-6">
-      <div className="flex items-center justify-between gap-2 mb-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
         <h2 className="font-display text-base font-semibold text-white flex items-center gap-2.5">
           <i className="fa-solid fa-code text-sky-400" />
           Raw LEDM / eSCL / CDM Inspector
@@ -115,7 +119,7 @@ export function RawInspectorCard({ api, rawSnapshots }: RawInspectorCardProps) {
           type="text"
           value={inputPath}
           onChange={(e) => setInputPath(e.target.value)}
-          className="flex-1 min-w-[220px] rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+          className="w-full sm:w-auto sm:flex-1 min-w-0 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
         />
         <button
           type="submit"
@@ -158,7 +162,7 @@ export function RawInspectorCard({ api, rawSnapshots }: RawInspectorCardProps) {
         })}
       </div>
 
-      <pre className="mt-4 max-h-[600px] overflow-auto rounded-xl border border-slate-800 bg-[#05070c] p-4 font-mono text-xs leading-relaxed text-slate-300">
+      <pre className="mt-4 max-h-[600px] max-w-full overflow-auto rounded-xl border border-slate-800 bg-[#05070c] p-4 font-mono text-xs leading-relaxed text-slate-300">
         {output}
       </pre>
     </section>

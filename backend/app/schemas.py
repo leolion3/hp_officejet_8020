@@ -280,6 +280,31 @@ class ScanJobOptions(BaseModel):
     filename: str = Field(default="", max_length=120)
 
 
+class DuplexSessionInfo(BaseModel):
+    """Metadata describing cached Pass 1 (odd) pages waiting for Pass 2 (even) reinsertion."""
+
+    session_id: str
+    odd_page_count: int = Field(ge=1)
+    odd_page_numbers: list[int] = Field(default_factory=list)
+    even_page_count: int = Field(default=0, ge=0)
+    filename: str = ""
+    dpi: int = 300
+    color_mode: str = "RGB24"
+    edge_detection: bool = False
+    created_at: str
+    expires_in_sec: int = Field(ge=0)
+
+
+class DuplexCompleteRequest(BaseModel):
+    """Options for Pass 2 back-side acquisition and interleaved PDF assembly."""
+
+    reverse_even: bool = True
+    rotate_even_180: bool = False
+    allow_mismatch: bool = False
+    use_cached_even: bool = False
+    filename: str | None = Field(default=None, max_length=120)
+
+
 class DashboardResponse(BaseModel):
     """Aggregated telemetry snapshot auto-fetched on load by /api/dashboard."""
 

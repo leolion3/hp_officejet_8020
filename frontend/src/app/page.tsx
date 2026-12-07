@@ -135,6 +135,7 @@ export default function HomePage() {
   const [sseConnected, setSseConnected] = useState(false);
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState("");
+  const [controlError, setControlError] = useState("");
   const [pollSec, setPollSec] = useState(30);
   const [activeTabs, setActiveTabs] = useState<WorkspaceTab[]>(["overview"]);
   const [multiTabMode, setMultiTabMode] = useState(false);
@@ -144,15 +145,24 @@ export default function HomePage() {
   const syncAll = useCallback(async () => {
     setLoading(true);
     setFetchError("");
+    setControlError("");
     try {
-      const [dash, ctrl] = await Promise.all([
+      const [dashRes, ctrlRes] = await Promise.allSettled([
         printerApi.getDashboard(),
         controlApi.getSnapshot(),
       ]);
-      setDashboard(dash);
-      setControlSnapshot(ctrl);
-    } catch (error) {
-      setFetchError(error instanceof Error ? error.message : String(error));
+      if (dashRes.status === "fulfilled") {
+        setDashboard(dashRes.value);
+      } else {
+        const err = dashRes.reason;
+        setFetchError(err instanceof Error ? err.message : String(err));
+      }
+      if (ctrlRes.status === "fulfilled") {
+        setControlSnapshot(ctrlRes.value);
+      } else {
+        const err = ctrlRes.reason;
+        setControlError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
       setLoading(false);
     }
@@ -254,6 +264,8 @@ export default function HomePage() {
             isOnline={!fetchError && snapshotCount > 0}
             errors={errors}
             compact={isMultiPane}
+            liveScannerState={liveStatus?.scanner_state}
+            liveAdfState={liveStatus?.adf_state}
             onCalibrateInk={calibrateVirtualInk}
             onClearVirtualInk={clearVirtualInk}
           />
@@ -271,19 +283,19 @@ export default function HomePage() {
         return controlSnapshot ? (
           <MaintenancePanel api={controlApi} snapshot={controlSnapshot} onRefresh={syncAll} />
         ) : (
-          <LoadingPane />
+          <LoadingPane error={controlError} onRetry={syncAll} />
         );
       case "network":
         return controlSnapshot ? (
           <NetworkSecurityPanel api={controlApi} snapshot={controlSnapshot} onRefresh={syncAll} />
         ) : (
-          <LoadingPane />
+          <LoadingPane error={controlError} onRetry={syncAll} />
         );
       case "logs":
         return controlSnapshot ? (
           <LogsJobsPanel api={controlApi} snapshot={controlSnapshot} onRefresh={syncAll} />
         ) : (
-          <LoadingPane />
+          <LoadingPane error={controlError} onRetry={syncAll} />
         );
       case "print":
         return <PrintDialogCard api={printerApi} duplexInstalled={dashboard.device.duplex_installed} />;
@@ -304,7 +316,7 @@ export default function HomePage() {
   }
 
   return (
-    <div className="mx-auto max-w-[1720px] px-4 py-5 sm:px-6">
+    <div className="mx-auto max-w-[1720px] px-3 py-4 sm:px-6 sm:py-5">
       <TopBar
         device={dashboard.device}
         printerUrl={dashboard.printer_url}
@@ -377,10 +389,21 @@ function resolveWorkspaceGrid(count: number): string {
   return "grid grid-cols-1";
 }
 
-function LoadingPane() {
+function LoadingPane({ error, onRetry }: { error?: string; onRetry?: () => void }) {
   return (
-    <div className="rounded-2xl border border-slate-800 bg-slate-900/75 p-6 font-mono text-xs text-slate-400">
-      Syncing printer control plane...
+    <div className="rounded-2xl border border-slate-800 bg-slate-900/75 p-5 sm:p-6 font-mono text-xs text-slate-400 flex flex-wrap items-center justify-between gap-3">
+      <span className="break-words min-w-0">
+        {error ? `Control plane sync failed: ${error}` : "Syncing printer control plane..."}
+      </span>
+      {error && onRetry && (
+        <button
+          type="button"
+          onClick={onRetry}
+          className="rounded-xl bg-sky-500 hover:bg-sky-400 px-3 py-1.5 font-sans text-xs font-semibold text-slate-950 transition shrink-0"
+        >
+          Retry
+        </button>
+      )}
     </div>
   );
 }

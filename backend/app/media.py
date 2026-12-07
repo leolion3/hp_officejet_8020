@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import io
+from itertools import zip_longest
+from typing import TypeVar
 import zipfile
 
 from PIL import Image, ImageChops, ImageFilter, ImageOps
-from pypdf import PdfReader, PdfWriter
+from pypdf import PageObject, PdfReader, PdfWriter
 
 from app.exceptions import PrinterValidationError
+
+_T = TypeVar("_T")
 
 _NATIVE_PRINT_MIMES = frozenset({"application/pdf", "image/jpeg"})
 
@@ -50,6 +54,29 @@ def process_scan_pages(
     if requested_format == "application/pdf":
         return _merge_pdfs(pages), "application/pdf", "pdf"
     return _package_raw_jpegs(pages)
+
+
+def assemble_duplex_pdf(
+    odd_pages: list[bytes],
+    even_pages: list[bytes],
+    apply_edge_crop: bool,
+    reverse_even: bool = True,
+    rotate_even_180: bool = False,
+) -> tuple[bytes, int]:
+    """Interleave Pass 1 (odd) and Pass 2 (even) scans into a single ordered PDF.
+
+    Hoare Triple:
+        {P}: odd_pages is a non-empty list of scanned page payloads; even_pages may be empty.
+        C:   Optionally reverse/rotate even pages, apply edge crop if enabled, interleave
+             (1, 2, 3, 4, ...), and serialize into one multi-page PDF.
+        {Q}: Returns (pdf_bytes, total_page_count) with pages in sequential reading order.
+    """
+    if not odd_pages:
+        raise PrinterValidationError("Scanner returned zero front-side pages.")
+    ordered_even = list(reversed(even_pages)) if reverse_even else list(even_pages)
+    if apply_edge_crop:
+        return _assemble_cropped_duplex_pdf(odd_pages, ordered_even, rotate_even_180)
+    return _assemble_pdf_duplex(odd_pages, ordered_even, rotate_even_180)
 
 
 def _detect_mime(filename: str, mime_type: str, payload: bytes) -> str:
@@ -144,7 +171,9 @@ def _detect_document_bbox(rgb: Image.Image) -> tuple[int, int, int, int] | None:
 
 def _sample_border_luma(gray: Image.Image) -> int:
     w, h = gray.size
-    samples = [gray.getpixel((4, 4)), gray.getpixel((w - 5, 4)), gray.getpixel((4, h - 5)), gray.getpixel((w - 5, h - 5))]
+    x0, y0 = min(4, w - 1), min(4, h - 1)
+    x1, y1 = max(0, w - 5), max(0, h - 5)
+    samples = [gray.getpixel((x0, y0)), gray.getpixel((x1, y0)), gray.getpixel((x0, y1)), gray.getpixel((x1, y1))]
     return int(sum(samples) / len(samples))
 
 
@@ -192,3 +221,65 @@ def _package_raw_jpegs(pages: list[bytes]) -> tuple[bytes, str, str]:
         for idx, page in enumerate(pages, start=1):
             archive.writestr(f"scan_page_{idx:02d}.jpg", page)
     return buf.getvalue(), "application/zip", "zip"
+
+
+def _assemble_cropped_duplex_pdf(
+    odd_pages: list[bytes], ordered_even: list[bytes], rotate_even_180: bool
+) -> tuple[bytes, int]:
+    odd_imgs = [_auto_crop_edges(raw) for raw in odd_pages]
+    even_imgs = [_crop_and_orient_even(raw, rotate_even_180) for raw in ordered_even]
+    combined = _interleave_lists(odd_imgs, even_imgs)
+    pdf_bytes, _, _ = _package_images(combined, "application/pdf")
+    return pdf_bytes, len(combined)
+
+
+def _crop_and_orient_even(raw: bytes, rotate_180: bool) -> Image.Image:
+    img = _auto_crop_edges(raw)
+    return img.transpose(Image.Transpose.ROTATE_180) if rotate_180 else img
+
+
+def _assemble_pdf_duplex(
+    odd_pages: list[bytes], ordered_even: list[bytes], rotate_even_180: bool
+) -> tuple[bytes, int]:
+    odd_pdf_pages = _extract_pdf_pages(odd_pages, rotate_180=False)
+    even_pdf_pages = _extract_pdf_pages(ordered_even, rotate_180=rotate_even_180)
+    combined = _interleave_lists(odd_pdf_pages, even_pdf_pages)
+    writer = PdfWriter()
+    # Loop invariant: writer contains interleaved pages 1..i in reading order.
+    for page in combined:
+        writer.add_page(page)
+    buf = io.BytesIO()
+    writer.write(buf)
+    return buf.getvalue(), len(combined)
+
+
+def _extract_pdf_pages(chunks: list[bytes], rotate_180: bool) -> list[PageObject]:
+    extracted: list[PageObject] = []
+    # Loop invariant: extracted holds all oriented PageObjects from chunks visited so far.
+    for chunk in chunks:
+        pdf_chunk = chunk if chunk.startswith(b"%PDF") else _image_bytes_to_pdf_bytes(chunk)
+        reader = PdfReader(io.BytesIO(pdf_chunk))
+        for page in reader.pages:
+            if rotate_180:
+                page.rotate(180)
+            extracted.append(page)
+    return extracted
+
+
+def _image_bytes_to_pdf_bytes(raw: bytes) -> bytes:
+    with Image.open(io.BytesIO(raw)) as img:
+        rgb = img.convert("RGB")
+        buf = io.BytesIO()
+        rgb.save(buf, format="PDF", resolution=300.0)
+        return buf.getvalue()
+
+
+def _interleave_lists(odd_items: list[_T], even_items: list[_T]) -> list[_T]:
+    combined: list[_T] = []
+    # Loop invariant: combined contains odd/even pairs in 1, 2, 3, 4... order for prior pairs.
+    for odd_item, even_item in zip_longest(odd_items, even_items):
+        if odd_item is not None:
+            combined.append(odd_item)
+        if even_item is not None:
+            combined.append(even_item)
+    return combined

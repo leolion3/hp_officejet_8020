@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { PrintSheetVector } from "@/components/PrinterVectors";
 import type { PrinterApiClient } from "@/lib/printerApi";
 import type { PrintJobOptions } from "@/types/printer";
@@ -52,9 +52,16 @@ export function PrintDialogCard({ api, duplexInstalled }: PrintDialogCardProps) 
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [options, setOptions] = useState<PrintJobOptions>(DEFAULT_OPTIONS);
+  const [copiesDraft, setCopiesDraft] = useState("1");
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!duplexInstalled && options.sides !== "one-sided") {
+      setOptions((prev) => ({ ...prev, sides: "one-sided" }));
+    }
+  }, [duplexInstalled, options.sides]);
 
   function patch<K extends keyof PrintJobOptions>(key: K, value: PrintJobOptions[K]) {
     setOptions((prev) => ({ ...prev, [key]: value }));
@@ -112,7 +119,7 @@ export function PrintDialogCard({ api, duplexInstalled }: PrintDialogCardProps) 
             }}
             onDragLeave={() => setDragging(false)}
             onDrop={handleDrop}
-            className={`cursor-pointer rounded-xl border-2 border-dashed p-5 text-center transition ${
+            className={`cursor-pointer overflow-hidden rounded-xl border-2 border-dashed p-5 text-center transition ${
               dragging
                 ? "border-sky-400 bg-sky-500/10"
                 : "border-slate-700 bg-slate-950/70 hover:border-sky-500/60"
@@ -127,8 +134,8 @@ export function PrintDialogCard({ api, duplexInstalled }: PrintDialogCardProps) 
             />
             <i className="fa-solid fa-cloud-arrow-up text-2xl text-sky-400 mb-2" />
             {file ? (
-              <div>
-                <p className="text-sm font-semibold text-white truncate">{file.name}</p>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-white truncate" title={file.name}>{file.name}</p>
                 <p className="font-mono text-xs text-slate-400 mt-1">
                   {(file.size / 1024).toFixed(1)} KB · Click to change
                 </p>
@@ -255,8 +262,20 @@ export function PrintDialogCard({ api, duplexInstalled }: PrintDialogCardProps) 
                 type="number"
                 min={1}
                 max={99}
-                value={options.copies}
-                onChange={(e) => patch("copies", Math.max(1, Math.min(99, Number(e.target.value) || 1)))}
+                value={copiesDraft}
+                onChange={(e) => {
+                  setCopiesDraft(e.target.value);
+                  const n = Number(e.target.value);
+                  if (Number.isFinite(n) && n >= 1 && n <= 99) {
+                    patch("copies", Math.round(n));
+                  }
+                }}
+                onBlur={() => {
+                  const n = Number(copiesDraft);
+                  const clamped = Number.isFinite(n) && n >= 1 ? Math.min(99, Math.round(n)) : 1;
+                  patch("copies", clamped);
+                  setCopiesDraft(String(clamped));
+                }}
                 className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm font-mono text-slate-100"
               />
             </Field>
@@ -290,7 +309,7 @@ export function PrintDialogCard({ api, duplexInstalled }: PrintDialogCardProps) 
               type="button"
               onClick={handlePrint}
               disabled={busy || !file}
-              className="inline-flex items-center gap-2 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-40 px-5 py-2.5 text-sm font-semibold text-slate-950 transition"
+              className="inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-40 px-5 py-2.5 text-sm font-semibold text-slate-950 transition"
             >
               <i className={`fa-solid ${busy ? "fa-spinner fa-spin" : "fa-paper-plane"}`} />
               <span>{busy ? "Sending IPP Job..." : "Print Now"}</span>
@@ -302,6 +321,7 @@ export function PrintDialogCard({ api, duplexInstalled }: PrintDialogCardProps) 
                 onClick={() => {
                   setFile(null);
                   setStatus(null);
+                  if (fileRef.current) fileRef.current.value = "";
                 }}
                 className="rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 px-3.5 py-2.5 text-xs font-medium text-slate-200"
               >
@@ -312,7 +332,7 @@ export function PrintDialogCard({ api, duplexInstalled }: PrintDialogCardProps) 
 
           {status && (
             <div
-              className={`rounded-xl border px-3.5 py-2.5 text-xs font-mono ${
+              className={`rounded-xl border px-3.5 py-2.5 text-xs font-mono break-words ${
                 status.ok
                   ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
                   : "border-rose-500/35 bg-rose-500/10 text-rose-300"

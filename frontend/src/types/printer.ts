@@ -237,6 +237,28 @@ export interface ScanFileResult {
   blob: Blob;
   filename: string;
   contentType: string;
+  totalPages?: number;
+}
+
+export interface DuplexSessionInfo {
+  session_id: string;
+  odd_page_count: number;
+  odd_page_numbers: number[];
+  even_page_count: number;
+  filename: string;
+  dpi: number;
+  color_mode: string;
+  edge_detection: boolean;
+  created_at: string;
+  expires_in_sec: number;
+}
+
+export interface DuplexCompleteOptions {
+  reverseEven: boolean;
+  rotateEven180: boolean;
+  allowMismatch?: boolean;
+  useCachedEven?: boolean;
+  filename?: string;
 }
 
 export interface ScanJobOptions {

@@ -1,6 +1,8 @@
 import type {
   DashboardData,
   DeviceInfo,
+  DuplexCompleteOptions,
+  DuplexSessionInfo,
   LiveStatusData,
   PrintJobOptions,
   PrintJobResult,
@@ -11,6 +13,18 @@ import type {
   ConsumableItem,
   VirtualInkCalibratePayload
 } from "@/types/printer";
+
+export class DuplexMismatchError extends Error {
+  constructor(
+    message: string,
+    public readonly sessionId: string,
+    public readonly oddPageCount: number,
+    public readonly evenPageCount: number
+  ) {
+    super(message);
+    this.name = "DuplexMismatchError";
+  }
+}
 
 interface NdjsonScanMessage {
   page?: number;
@@ -31,6 +45,17 @@ export interface PrinterApiClient {
     options: ScanJobOptions,
     onFile?: (file: ScanFileResult) => void
   ): Promise<ScanFileResult[]>;
+  getActiveDuplexSession(): Promise<DuplexSessionInfo | null>;
+  startDuplexScan(options: ScanJobOptions): Promise<DuplexSessionInfo>;
+  completeDuplexScan(
+    sessionId: string,
+    options: DuplexCompleteOptions
+  ): Promise<ScanFileResult>;
+  downloadDuplexOddOnly(
+    sessionId: string,
+    filename?: string
+  ): Promise<ScanFileResult>;
+  cancelDuplexScan(sessionId: string): Promise<void>;
   submitPrint(file: File, options: PrintJobOptions): Promise<PrintJobResult>;
   inspectRaw(path: string): Promise<RawEndpointResult>;
   calibrateVirtualInk(
@@ -135,6 +160,78 @@ export class HttpPrinterApiClient implements PrinterApiClient {
   }
 
   /**
+   * Fetch the latest active manual duplex scan session cached on the backend, if any.
+   */
+  async getActiveDuplexSession(): Promise<DuplexSessionInfo | null> {
+    const response = await fetch(`${this.apiPrefix}/scan/duplex/active`, { cache: "no-store" });
+    return this.parseJsonOrThrow<DuplexSessionInfo | null>(response);
+  }
+
+  /**
+   * Execute Pass 1 of a manual double-sided ADF scan and cache odd pages (1, 3, 5, ...).
+   */
+  async startDuplexScan(options: ScanJobOptions): Promise<DuplexSessionInfo> {
+    const response = await fetch(`${this.apiPrefix}/scan/duplex/start`, {
+      method: "POST",
+      body: this.buildDuplexStartForm(options),
+    });
+    return this.parseJsonOrThrow<DuplexSessionInfo>(response);
+  }
+
+  /**
+   * Execute Pass 2 (even pages), interleave with cached Pass 1 pages, and download a single PDF.
+   */
+  async completeDuplexScan(
+    sessionId: string,
+    options: DuplexCompleteOptions
+  ): Promise<ScanFileResult> {
+    const encoded = encodeURIComponent(sessionId);
+    const response = await fetch(`${this.apiPrefix}/scan/duplex/${encoded}/complete`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        reverse_even: options.reverseEven,
+        rotate_even_180: options.rotateEven180,
+        allow_mismatch: Boolean(options.allowMismatch),
+        use_cached_even: Boolean(options.useCachedEven),
+        filename: options.filename !== undefined ? options.filename.trim() : null,
+      }),
+    });
+    if (response.status === 409) {
+      await this.throwDuplexMismatch(response);
+    }
+    await this.assertOk(response);
+    return this.resolveDuplexPdfFile(response, options.filename ?? "");
+  }
+
+  /**
+   * Download only the cached Pass 1 odd pages as a single PDF and clear the duplex session.
+   */
+  async downloadDuplexOddOnly(
+    sessionId: string,
+    filename?: string
+  ): Promise<ScanFileResult> {
+    const encoded = encodeURIComponent(sessionId);
+    const query = filename !== undefined ? `?filename=${encodeURIComponent(filename.trim())}` : "";
+    const response = await fetch(`${this.apiPrefix}/scan/duplex/${encoded}/odd-only${query}`, {
+      method: "POST",
+    });
+    await this.assertOk(response);
+    return this.resolveDuplexPdfFile(response, filename ?? "");
+  }
+
+  /**
+   * Cancel and discard a pending manual duplex scan session on the backend.
+   */
+  async cancelDuplexScan(sessionId: string): Promise<void> {
+    const encoded = encodeURIComponent(sessionId);
+    const response = await fetch(`${this.apiPrefix}/scan/duplex/${encoded}`, {
+      method: "DELETE",
+    });
+    await this.assertOk(response);
+  }
+
+  /**
    * Upload a document and submit an IPP 2.0 print job.
    *
    * Hoare Triple:
@@ -213,6 +310,51 @@ export class HttpPrinterApiClient implements PrinterApiClient {
       ext
     );
     return { page: 1, blob: await response.blob(), filename, contentType };
+  }
+
+  private async resolveDuplexPdfFile(
+    response: Response,
+    requestedName: string
+  ): Promise<ScanFileResult> {
+    const contentType = response.headers.get("content-type") || "application/pdf";
+    const filename = this.parseDownloadFilename(
+      response.headers.get("content-disposition"),
+      requestedName,
+      "pdf"
+    );
+    const rawPages = response.headers.get("x-duplex-total-pages");
+    const parsedPages = rawPages ? Number.parseInt(rawPages, 10) : NaN;
+    return {
+      page: 1,
+      blob: await response.blob(),
+      filename,
+      contentType,
+      totalPages: Number.isFinite(parsedPages) ? parsedPages : undefined,
+    };
+  }
+
+  private async throwDuplexMismatch(response: Response): Promise<never> {
+    const body = (await response.json().catch(() => ({}))) as {
+      detail?: string;
+      code?: string;
+      session_id?: string;
+      odd_page_count?: number;
+      even_page_count?: number;
+    };
+    if (
+      body.code === "duplex_page_mismatch" &&
+      body.session_id &&
+      typeof body.odd_page_count === "number" &&
+      typeof body.even_page_count === "number"
+    ) {
+      throw new DuplexMismatchError(
+        body.detail || "Pass 2 page count did not match Pass 1.",
+        body.session_id,
+        body.odd_page_count,
+        body.even_page_count
+      );
+    }
+    throw new Error(body.detail || response.statusText || "HTTP 409");
   }
 
   /**
@@ -408,6 +550,24 @@ export class HttpPrinterApiClient implements PrinterApiClient {
       height: String(options.height),
       edge_detection: String(options.edgeDetection),
       multi_page: String(options.multiPage),
+      filename: options.filename.trim(),
+    });
+  }
+
+  private buildDuplexStartForm(options: ScanJobOptions): FormData {
+    return this.createFormData({
+      color_mode: options.colorMode,
+      dpi: String(options.dpi),
+      intent: options.intent,
+      content_type: options.contentType,
+      brightness: String(options.brightness),
+      contrast: String(options.contrast),
+      threshold: String(options.threshold),
+      x_offset: String(options.xOffset),
+      y_offset: String(options.yOffset),
+      width: String(options.width),
+      height: String(options.height),
+      edge_detection: String(options.edgeDetection),
       filename: options.filename.trim(),
     });
   }

@@ -20,6 +20,8 @@ interface OverviewPanelProps {
   isOnline: boolean;
   errors: string[];
   compact?: boolean;
+  liveScannerState?: string;
+  liveAdfState?: string;
   onCalibrateInk: (station: string, payload: VirtualInkCalibratePayload) => Promise<void>;
   onClearVirtualInk: (station: string) => Promise<void>;
 }
@@ -29,6 +31,8 @@ export function OverviewPanel({
   isOnline,
   errors,
   compact = false,
+  liveScannerState,
+  liveAdfState,
   onCalibrateInk,
   onClearVirtualInk,
 }: OverviewPanelProps) {
@@ -36,7 +40,9 @@ export function OverviewPanel({
   const { device, consumables, status, usage, scanner } = dashboard;
   const inks = consumables.filter((c) => !c.is_printhead);
   const printheads = consumables.filter((c) => c.is_printhead);
-  const adfLoaded = !scanner.adf_state.toLowerCase().includes("empty");
+  const effectiveScannerState = liveScannerState || scanner.scanner_state;
+  const effectiveAdfState = liveAdfState || scanner.adf_state;
+  const adfLoaded = effectiveAdfState.toLowerCase().includes("loaded");
   const ramUsedPct = computeRamPercent(device.memory_available_kb, device.memory_total_kb);
 
   const topGridClass = compact
@@ -195,9 +201,9 @@ export function OverviewPanel({
           </div>
 
           {errors.length > 0 && (
-            <div className="mt-3 rounded-xl border border-rose-500/35 bg-rose-500/10 p-3 font-mono text-xs text-rose-300 space-y-1">
-              {errors.map((err) => (
-                <div key={err}>{err}</div>
+            <div className="mt-3 rounded-xl border border-rose-500/35 bg-rose-500/10 p-3 font-mono text-xs text-rose-300 space-y-1 break-words overflow-hidden">
+              {errors.map((err, idx) => (
+                <div key={`${idx}-${err}`}>{err}</div>
               ))}
             </div>
           )}
@@ -212,7 +218,7 @@ export function OverviewPanel({
             Lifetime Telemetry
           </h2>
           <span className="font-mono text-xs text-slate-400">
-            Scanner: {scanner.scanner_state} · ADF: {scanner.adf_state.replace(/^ScannerAdf/i, "")}
+            Scanner: {effectiveScannerState} · ADF: {effectiveAdfState.replace(/^ScannerAdf/i, "")}
           </span>
         </div>
 
@@ -261,7 +267,12 @@ function InkCartridgeCard({
 
   async function handleSave() {
     const capacity = Number(capInput);
-    const startingPct = Math.max(0, Math.min(100, Math.round(Number(pctInput))));
+    const rawPct = pctInput.trim() === "" ? NaN : Number(pctInput);
+    if (!Number.isFinite(rawPct) || rawPct < 0 || rawPct > 100) {
+      setErrMsg("Enter a percentage between 0 and 100.");
+      return;
+    }
+    const startingPct = Math.round(rawPct);
     if (!Number.isFinite(capacity) || capacity <= 0.5) {
       setErrMsg("Enter a valid mL capacity.");
       return;
@@ -333,7 +344,7 @@ function InkCartridgeCard({
       <div className={`h-2 w-full overflow-hidden rounded-full bg-slate-800 ${unreported ? "ink-hatch" : ""}`}>
         <div
           className={`h-full rounded-full transition-all duration-300 ${theme.bar}`}
-          style={{ width: `${displayPct ?? 0}%` }}
+          style={{ width: `${Math.max(0, Math.min(100, displayPct ?? 0))}%` }}
         />
       </div>
 
@@ -426,10 +437,10 @@ function HardwareBadge({
   mono?: boolean;
 }) {
   return (
-    <div className="rounded-xl border border-slate-800 bg-slate-950/70 px-2.5 py-1.5">
+    <div className="min-w-0 rounded-xl border border-slate-800 bg-slate-950/70 px-2.5 py-1.5">
       <div className="text-[10px] uppercase tracking-wider text-slate-500 flex items-center gap-1">
-        <i className={`fa-solid ${icon} text-sky-400/80`} />
-        {label}
+        <i className={`fa-solid ${icon} text-sky-400/80 shrink-0`} />
+        <span className="truncate">{label}</span>
       </div>
       <div className={`mt-0.5 text-slate-200 truncate ${mono ? "font-mono" : "font-medium"}`}>{value}</div>
     </div>

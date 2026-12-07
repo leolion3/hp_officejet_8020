@@ -92,8 +92,8 @@ export function TopBar(props: TopBarProps) {
   return (
     <header className="mb-4 rounded-2xl border border-slate-800/90 bg-slate-900/80 backdrop-blur-md px-4 py-3.5 sm:px-5 shadow-xl">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="relative flex h-10 w-10 items-center justify-center rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400">
+        <div className="flex items-center gap-3 min-w-0 flex-1">
+          <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400">
             <i className="fa-solid fa-print text-base" />
             <span
               className={`absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full ring-2 ring-slate-900 ${
@@ -101,18 +101,18 @@ export function TopBar(props: TopBarProps) {
               }`}
             />
           </div>
-          <div>
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 flex-wrap">
-              <h1 className="font-display text-base sm:text-lg font-bold tracking-tight text-white">
+              <h1 className="font-display text-base sm:text-lg font-bold tracking-tight text-white truncate">
                 {props.device.model}
               </h1>
               {props.device.sku && (
-                <span className="rounded-md bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-sky-300 border border-slate-700">
+                <span className="rounded-md bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-sky-300 border border-slate-700 shrink-0">
                   SKU {props.device.sku}
                 </span>
               )}
             </div>
-            <p className="font-mono text-[11px] text-slate-400">
+            <p className="font-mono text-[11px] text-slate-400 break-all sm:truncate">
               {props.printerUrl}
               {props.device.firmware !== "Unknown" ? ` · FW ${props.device.firmware}` : ""}
               {syncTime ? ` · Synced ${syncTime}` : ""}
@@ -120,12 +120,12 @@ export function TopBar(props: TopBarProps) {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={props.onToggleMultiTab}
             title="Pin up to 3 tabs side-by-side on wide screens (or Ctrl/Cmd+Click any tab)"
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+            className={`hidden xl:inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
               props.multiTabMode || props.activeTabs.length > 1
                 ? "border-sky-500/50 bg-sky-500/15 text-sky-200"
                 : "border-slate-800 bg-slate-950/70 text-slate-400 hover:text-slate-200"
@@ -167,7 +167,7 @@ export function TopBar(props: TopBarProps) {
       </div>
 
       <nav
-        className="mt-3 flex items-center gap-2 overflow-x-auto border-t border-slate-800/80 pt-3"
+        className="mt-3 -mx-1 flex items-center gap-2 overflow-x-auto border-t border-slate-800/80 px-1 pt-3 pb-1"
         aria-label="Primary"
       >
         <div className="flex items-center gap-1 rounded-xl border border-sky-500/30 bg-sky-500/10 p-1 shrink-0">

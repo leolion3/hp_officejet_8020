@@ -449,10 +449,13 @@ def _parse_range(root: ET.Element, tag: str, d_min: int, d_max: int, d_norm: int
     node = _first_element(root, tag)
     if node is None:
         return RangeSupport(min=d_min, max=d_max, normal=d_norm)
+    min_val = _parse_optional_int(_find_text(node, "Min"))
+    max_val = _parse_optional_int(_find_text(node, "Max"))
+    norm_val = _parse_optional_int(_find_text(node, "Normal"))
     return RangeSupport(
-        min=_parse_optional_int(_find_text(node, "Min")) or d_min,
-        max=_parse_optional_int(_find_text(node, "Max")) or d_max,
-        normal=_parse_optional_int(_find_text(node, "Normal")) or d_norm,
+        min=min_val if min_val is not None else d_min,
+        max=max_val if max_val is not None else d_max,
+        normal=norm_val if norm_val is not None else d_norm,
     )
 
 

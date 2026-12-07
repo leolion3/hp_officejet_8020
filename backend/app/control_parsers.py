@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import xml.etree.ElementTree as ET
+from xml.sax.saxutils import escape as xml_escape
 
 from app.control_schemas import (
     AdapterSummary,
@@ -72,7 +73,7 @@ def parse_copy_defaults(xml_text: str) -> CopyDefaults:
         copy_enabled=_text(root, "Copy", "enabled") == "enabled",
         color_copy_enabled=_text(root, "ColorCopy", "enabled") == "enabled",
         copies=_opt_int(_text(root, "DefaultNumberOfCopies")) or 1,
-        lighter_darker=_opt_int(_text(root, "DefaultLighterDarker")) or 4,
+        lighter_darker=_opt_int_default(_text(root, "DefaultLighterDarker"), 4),
         optimize=_text(root, "DefaultOptimize", "Mixed"),
         reduce_enlarge=_text(root, "DefaultReduceEnlarge", "original"),
         reduce_enlarge_custom=_opt_int(_text(root, "DefaultReduceEnlargeCustom")) or 100,
@@ -97,7 +98,7 @@ def parse_device_policy(prod_xml: str, supply_xml: str) -> DevicePolicy:
         deep_sleep_mode=_text(prod, "DeepSleepEnergyUsageMode", "saveMostEnergy"),
         key_press_volume=_text(prod, "KeyPressVolume", "soft"),
         control_panel_access=_text(prod, "ControlPanelAccess", "open"),
-        control_panel_contrast=_opt_int(_text(prod, "Contrast")) or 25,
+        control_panel_contrast=_opt_int_default(_text(prod, "Contrast"), 25),
         default_duplex=_text(prod, "Duplex") == "enabled",
         duplex_binding=_text(prod, "DuplexBindingOption", "longEdge"),
         cartridge_chip_info=_text(sup, "CartridgeChipInfo", "disabled"),
@@ -268,6 +269,17 @@ def parse_internal_print_types(xml_text: str) -> list[str]:
     return _unique_texts(_parse_xml(xml_text), "JobType")
 
 
+def parse_calibration_state(xml_text: str) -> str:
+    """Extract calibration state text safely from /Calibration/State XML."""
+    root = _parse_xml(xml_text)
+    if root is None:
+        return "Unknown"
+    for node in root.iter():
+        if node.text and node.text.strip():
+            return node.text.strip()
+    return "Unknown"
+
+
 def parse_telemetry_categories(cap_json: str) -> list[str]:
     """Extract CDM eventing categories from eventCapabilities JSON."""
     data = _parse_json(cap_json)
@@ -280,7 +292,7 @@ def build_internal_print_xml(job_type: str) -> bytes:
     return (
         '<?xml version="1.0" encoding="UTF-8"?>'
         '<ipdyn:InternalPrintDyn xmlns:ipdyn="http://www.hp.com/schemas/imaging/con/ledm/internalprintdyn/2008/03/21">'
-        f"<ipdyn:JobType>{job_type}</ipdyn:JobType>"
+        f"<ipdyn:JobType>{xml_escape(job_type)}</ipdyn:JobType>"
         "</ipdyn:InternalPrintDyn>"
     ).encode("utf-8")
 
@@ -293,9 +305,9 @@ def build_tray_update_xml(req: TrayUpdateRequest) -> bytes:
         'xmlns:mhdyn="http://www.hp.com/schemas/imaging/con/ledm/mediahandlingdyn/2007/11/21">'
         "<mhdyn:InputTray>"
         "<dd:InputBin>Tray1</dd:InputBin>"
-        f"<dd:TrayLock>{req.tray_lock}</dd:TrayLock>"
-        f"<dd:MediaType>{req.media_type}</dd:MediaType>"
-        f"<dd:MediaSizeName>{req.media_size}</dd:MediaSizeName>"
+        f"<dd:TrayLock>{xml_escape(req.tray_lock)}</dd:TrayLock>"
+        f"<dd:MediaType>{xml_escape(req.media_type)}</dd:MediaType>"
+        f"<dd:MediaSizeName>{xml_escape(req.media_size)}</dd:MediaSizeName>"
         "</mhdyn:InputTray></mhdyn:MediaHandlingDyn>"
     ).encode("utf-8")
 
@@ -307,9 +319,9 @@ def build_print_defaults_xml(cfg: PrintDefaults) -> bytes:
         '<prncfgdyn2:PrintConfigDyn xmlns:dd="http://www.hp.com/schemas/imaging/con/dictionaries/1.0/" '
         'xmlns:prncfgdyn2="http://www.hp.com/schemas/imaging/con/ledm/printconfigdyn/2009/05/06">'
         f"<dd:DefaultPrintCopies>{cfg.copies}</dd:DefaultPrintCopies>"
-        f"<dd:DefaultCourier>{cfg.courier}</dd:DefaultCourier>"
-        f"<dd:DefaultPDLInterpreterOrientation>{cfg.orientation}</dd:DefaultPDLInterpreterOrientation>"
-        f"<dd:PrintQuality>{cfg.quality}</dd:PrintQuality>"
+        f"<dd:DefaultCourier>{xml_escape(cfg.courier)}</dd:DefaultCourier>"
+        f"<dd:DefaultPDLInterpreterOrientation>{xml_escape(cfg.orientation)}</dd:DefaultPDLInterpreterOrientation>"
+        f"<dd:PrintQuality>{xml_escape(cfg.quality)}</dd:PrintQuality>"
         "</prncfgdyn2:PrintConfigDyn>"
     ).encode("utf-8")
 
@@ -325,16 +337,16 @@ def build_copy_defaults_xml(cfg: CopyDefaults) -> bytes:
         f"<copy:ColorCopy>{_en(cfg.color_copy_enabled)}</copy:ColorCopy>"
         f"<copy:DefaultLighterDarker>{cfg.lighter_darker}</copy:DefaultLighterDarker>"
         f"<copy:DefaultNumberOfCopies>{cfg.copies}</copy:DefaultNumberOfCopies>"
-        f"<copy:DefaultOptimize>{cfg.optimize}</copy:DefaultOptimize>"
-        f"<copy:DefaultReduceEnlarge>{cfg.reduce_enlarge}</copy:DefaultReduceEnlarge>"
+        f"<copy:DefaultOptimize>{xml_escape(cfg.optimize)}</copy:DefaultOptimize>"
+        f"<copy:DefaultReduceEnlarge>{xml_escape(cfg.reduce_enlarge)}</copy:DefaultReduceEnlarge>"
         f"<copy:DefaultReduceEnlargeCustom>{cfg.reduce_enlarge_custom}</copy:DefaultReduceEnlargeCustom>"
         f"<copy:DefaultCollation>{_en(cfg.collation)}</copy:DefaultCollation>"
-        f"<copy:DefaultCopyQuality>{cfg.quality}</copy:DefaultCopyQuality>"
+        f"<copy:DefaultCopyQuality>{xml_escape(cfg.quality)}</copy:DefaultCopyQuality>"
         f"<copy:DefaultMarginOff>{_en(cfg.margin_off)}</copy:DefaultMarginOff>"
-        f"<dd:CopySides>{cfg.sides}</dd:CopySides>"
-        f"<cpcfgdyn:DefaultOutputType>{cfg.output_type}</cpcfgdyn:DefaultOutputType>"
-        f"<cpcfgdyn:DefaultInputSource>{cfg.input_source}</cpcfgdyn:DefaultInputSource>"
-        f"<cpcfgdyn:DefaultDuplexBindingOption>{cfg.duplex_binding}</cpcfgdyn:DefaultDuplexBindingOption>"
+        f"<dd:CopySides>{xml_escape(cfg.sides)}</dd:CopySides>"
+        f"<cpcfgdyn:DefaultOutputType>{xml_escape(cfg.output_type)}</cpcfgdyn:DefaultOutputType>"
+        f"<cpcfgdyn:DefaultInputSource>{xml_escape(cfg.input_source)}</cpcfgdyn:DefaultInputSource>"
+        f"<cpcfgdyn:DefaultDuplexBindingOption>{xml_escape(cfg.duplex_binding)}</cpcfgdyn:DefaultDuplexBindingOption>"
         "</cpcfgdyn:CopyConfigDyn>"
     ).encode("utf-8")
 
@@ -346,14 +358,14 @@ def build_device_policy_xml(policy: DevicePolicy) -> tuple[bytes, bytes]:
         '<prdcfgdyn2:ProductConfigDyn xmlns:dd="http://www.hp.com/schemas/imaging/con/dictionaries/1.0/" '
         'xmlns:prdcfgdyn2="http://www.hp.com/schemas/imaging/con/ledm/productconfigdyn/2009/03/16">'
         "<prdcfgdyn2:ProductSettings>"
-        f"<dd:PowerSave>{policy.power_save}</dd:PowerSave>"
-        f"<dd:PowerSaveTimeout>{policy.power_save_timeout}</dd:PowerSaveTimeout>"
-        f"<dd:AutoOffTime>{policy.auto_off_time}</dd:AutoOffTime>"
-        f"<prdcfgdyn2:DeepSleepEnergyUsageMode>{policy.deep_sleep_mode}</prdcfgdyn2:DeepSleepEnergyUsageMode>"
-        f"<dd:KeyPressVolume>{policy.key_press_volume}</dd:KeyPressVolume>"
+        f"<dd:PowerSave>{xml_escape(policy.power_save)}</dd:PowerSave>"
+        f"<dd:PowerSaveTimeout>{xml_escape(policy.power_save_timeout)}</dd:PowerSaveTimeout>"
+        f"<dd:AutoOffTime>{xml_escape(policy.auto_off_time)}</dd:AutoOffTime>"
+        f"<prdcfgdyn2:DeepSleepEnergyUsageMode>{xml_escape(policy.deep_sleep_mode)}</prdcfgdyn2:DeepSleepEnergyUsageMode>"
+        f"<dd:KeyPressVolume>{xml_escape(policy.key_press_volume)}</dd:KeyPressVolume>"
         f"<dd:Duplex>{_en(policy.default_duplex)}</dd:Duplex>"
-        f"<dd:DuplexBindingOption>{policy.duplex_binding}</dd:DuplexBindingOption>"
-        f"<dd:ControlPanelAccess>{policy.control_panel_access}</dd:ControlPanelAccess>"
+        f"<dd:DuplexBindingOption>{xml_escape(policy.duplex_binding)}</dd:DuplexBindingOption>"
+        f"<dd:ControlPanelAccess>{xml_escape(policy.control_panel_access)}</dd:ControlPanelAccess>"
         f"<dd:ControlPanel><dd:Contrast>{policy.control_panel_contrast}</dd:Contrast></dd:ControlPanel>"
         "</prdcfgdyn2:ProductSettings></prdcfgdyn2:ProductConfigDyn>"
     ).encode("utf-8")
@@ -362,9 +374,9 @@ def build_device_policy_xml(policy: DevicePolicy) -> tuple[bytes, bytes]:
         '<ccdyn:ConsumableConfigDyn xmlns:dd="http://www.hp.com/schemas/imaging/con/dictionaries/1.0/" '
         'xmlns:ccdyn="http://www.hp.com/schemas/imaging/con/ledm/consumableconfigdyn/2007/11/19">'
         "<ccdyn:ProductConsumableInfo>"
-        f"<ccdyn:CartridgeChipInfo>{policy.cartridge_chip_info}</ccdyn:CartridgeChipInfo>"
-        f"<dd:StoreUsageData>{policy.store_usage_data}</dd:StoreUsageData>"
-        f"<dd:AntiTheftMode>{policy.anti_theft_mode}</dd:AntiTheftMode>"
+        f"<ccdyn:CartridgeChipInfo>{xml_escape(policy.cartridge_chip_info)}</ccdyn:CartridgeChipInfo>"
+        f"<dd:StoreUsageData>{xml_escape(policy.store_usage_data)}</dd:StoreUsageData>"
+        f"<dd:AntiTheftMode>{xml_escape(policy.anti_theft_mode)}</dd:AntiTheftMode>"
         "</ccdyn:ProductConsumableInfo></ccdyn:ConsumableConfigDyn>"
     ).encode("utf-8")
     return prod, supply
@@ -378,7 +390,7 @@ def build_net_apps_xml(cfg: NetAppsConfig) -> tuple[bytes, bytes, bytes]:
         'xmlns:dd3="http://www.hp.com/schemas/imaging/con/dictionaries/2009/04/06" '
         'xmlns:nadyn="http://www.hp.com/schemas/imaging/con/ledm/netappdyn/2009/06/24">'
         f"<nadyn:DNSSDConfig><dd:MDNSSupport>{_en(cfg.mdns)}</dd:MDNSSupport></nadyn:DNSSDConfig>"
-        f"<dd:SNMPConfigWithVersion><dd:SNMP>{_en(cfg.snmp)}</dd:SNMP><dd:AccessOption>{cfg.snmp_access}</dd:AccessOption></dd:SNMPConfigWithVersion>"
+        f"<dd:SNMPConfigWithVersion><dd:SNMP>{_en(cfg.snmp)}</dd:SNMP><dd:AccessOption>{xml_escape(cfg.snmp_access)}</dd:AccessOption></dd:SNMPConfigWithVersion>"
         f"<nadyn:WebServicesConfig><dd:WSDiscovery>{_en(cfg.ws_discovery)}</dd:WSDiscovery>"
         f"<dd:WSPrint>{_en(cfg.ws_print)}</dd:WSPrint><nadyn:WSScan>{_en(cfg.ws_scan)}</nadyn:WSScan></nadyn:WebServicesConfig>"
         f"<dd:DHCPv6>{_en(cfg.dhcpv6)}</dd:DHCPv6><dd:LLMNR>{_en(cfg.llmnr)}</dd:LLMNR>"
@@ -393,7 +405,7 @@ def build_net_apps_xml(cfg: NetAppsConfig) -> tuple[bytes, bytes, bytes]:
         '<?xml version="1.0" encoding="UTF-8"?>'
         '<io:IoConfig xmlns:io="http://www.hp.com/schemas/imaging/con/ledm/iomgmt/2008/11/30" '
         'xmlns:dd3="http://www.hp.com/schemas/imaging/con/dictionaries/2009/04/06">'
-        f"<io:IoDeviceConfig><dd3:Hostname>{cfg.hostname}</dd3:Hostname></io:IoDeviceConfig>"
+        f"<io:IoDeviceConfig><dd3:Hostname>{xml_escape(cfg.hostname.strip())}</dd3:Hostname></io:IoDeviceConfig>"
         "</io:IoConfig>"
     ).encode("utf-8")
     escl_xml = (
@@ -427,7 +439,7 @@ def build_firmware_config_xml(cfg: FirmwareControlInfo) -> tuple[bytes, bytes]:
 def build_product_action_xml(tag: str, value: str) -> bytes:
     """Build PUT payload for ResetOnNextBoot or FactoryDefaults."""
     ns = 'xmlns:prdact="http://www.hp.com/schemas/imaging/con/ledm/prdact/2011/03/30"'
-    return f'<?xml version="1.0" encoding="UTF-8"?><prdact:{tag} {ns}>{value}</prdact:{tag}>'.encode("utf-8")
+    return f'<?xml version="1.0" encoding="UTF-8"?><prdact:{tag} {ns}>{xml_escape(value)}</prdact:{tag}>'.encode("utf-8")
 
 
 def build_cancel_job_xml() -> bytes:
@@ -447,9 +459,9 @@ def build_walkup_destination_xml(req: WalkupCreateRequest) -> bytes:
         'xmlns:wus="http://www.hp.com/schemas/imaging/con/ledm/walkupscan/2010/09/28" '
         'xmlns:dd="http://www.hp.com/schemas/imaging/con/dictionaries/1.0/" '
         'xmlns:dd3="http://www.hp.com/schemas/imaging/con/dictionaries/2009/04/06">'
-        f"<dd:Name>{req.name}</dd:Name>"
-        f"<dd3:Hostname>{req.hostname}</dd3:Hostname>"
-        f"<wus:Shortcut>{req.shortcut}</wus:Shortcut>"
+        f"<dd:Name>{xml_escape(req.name.strip())}</dd:Name>"
+        f"<dd3:Hostname>{xml_escape(req.hostname.strip())}</dd3:Hostname>"
+        f"<wus:Shortcut>{xml_escape(req.shortcut.strip())}</wus:Shortcut>"
         "</wus:WalkupScanToCompDestination>"
     ).encode("utf-8")
 
@@ -598,3 +610,8 @@ def _unique_texts(root: ET.Element | None, target: str) -> list[str]:
 
 def _opt_int(raw: str) -> int | None:
     return int(raw) if raw.isdigit() else None
+
+
+def _opt_int_default(raw: str, default: int) -> int:
+    parsed = _opt_int(raw)
+    return parsed if parsed is not None else default

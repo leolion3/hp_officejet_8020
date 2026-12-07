@@ -23,7 +23,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           referrerPolicy="no-referrer"
         />
       </head>
-      <body className="min-h-screen bg-[#07090f] text-slate-100 font-sans antialiased selection:bg-sky-500/30">
+      <body className="min-h-screen overflow-x-clip bg-[#07090f] text-slate-100 font-sans antialiased selection:bg-sky-500/30">
         {children}
       </body>
     </html>

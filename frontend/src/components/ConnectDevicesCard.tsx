@@ -17,9 +17,13 @@ export function ConnectDevicesCard({ model }: { model: string }) {
   const esclUri = `http://${host}:631/eSCL/`;
 
   async function copy(key: string, text: string) {
-    await navigator.clipboard.writeText(text);
-    setCopiedKey(key);
-    setTimeout(() => setCopiedKey(""), 1600);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(""), 1600);
+    } catch {
+      // Clipboard API unavailable in insecure context
+    }
   }
 
   const platforms = [
@@ -75,16 +79,16 @@ export function ConnectDevicesCard({ model }: { model: string }) {
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {platforms.map((os) => (
-          <div key={os.name} className="rounded-2xl border border-slate-800 bg-slate-900/75 p-5 flex flex-col justify-between gap-3">
+          <div key={os.name} className="min-w-0 rounded-2xl border border-slate-800 bg-slate-900/75 p-5 flex flex-col justify-between gap-3">
             <div>
               <h3 className="font-display text-sm font-semibold text-white flex items-center gap-2 mb-2">
                 <i className={`${os.icon} text-sky-400`} />
                 {os.name}
               </h3>
-              <p className="text-xs leading-relaxed text-slate-400">{os.steps}</p>
+              <p className="text-xs leading-relaxed text-slate-400 break-words">{os.steps}</p>
             </div>
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950 px-3 py-2">
-              <code className="font-mono text-[11px] text-sky-300 truncate">{os.command}</code>
+            <div className="min-w-0 flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950 px-3 py-2">
+              <code className="min-w-0 flex-1 font-mono text-[11px] text-sky-300 truncate">{os.command}</code>
               <button
                 type="button"
                 onClick={() => copy(os.name, os.command)}
@@ -112,10 +116,10 @@ function UriTile({
   onCopy: () => void;
 }) {
   return (
-    <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3.5">
+    <div className="min-w-0 rounded-xl border border-slate-800 bg-slate-950/80 p-3.5">
       <div className="text-[11px] text-slate-400 mb-1">{label}</div>
-      <div className="flex items-center justify-between gap-2">
-        <code className="font-mono text-xs text-sky-300 truncate">{uri}</code>
+      <div className="min-w-0 flex items-center justify-between gap-2">
+        <code className="min-w-0 flex-1 font-mono text-xs text-sky-300 truncate">{uri}</code>
         <button type="button" onClick={onCopy} className="shrink-0 text-xs text-slate-400 hover:text-white">
           <i className={`fa-solid ${copied ? "fa-check text-emerald-400" : "fa-copy"}`} />
         </button>

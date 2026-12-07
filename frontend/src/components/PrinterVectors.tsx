@@ -143,6 +143,8 @@ export function ScanBedVector({
   width,
   height,
   edgeDetection,
+  feederCapacity = 35,
+  duplex = false,
 }: {
   source: "Platen" | "Feeder";
   maxWidth: number;
@@ -152,6 +154,8 @@ export function ScanBedVector({
   width: number;
   height: number;
   edgeDetection: boolean;
+  feederCapacity?: number;
+  duplex?: boolean;
 }) {
   const frameW = 104;
   const frameH = source === "Feeder" ? 156 : 140;
@@ -164,10 +168,29 @@ export function ScanBedVector({
     <svg viewBox="0 0 136 184" className="w-full max-w-[146px] h-auto">
       <rect x="16" y="14" width={frameW} height={frameH} rx="6" fill="#0f172a" stroke="#334155" strokeWidth="1.5" />
       {source === "Feeder" && (
-        <path d="M40 6 L96 6 L104 14 L32 14 Z" fill="#38bdf8" opacity="0.35" stroke="#38bdf8" strokeWidth="1" />
+        <path
+          d="M40 6 L96 6 L104 14 L32 14 Z"
+          fill={duplex ? "#10b981" : "#38bdf8"}
+          opacity="0.35"
+          stroke={duplex ? "#10b981" : "#38bdf8"}
+          strokeWidth="1"
+        />
       )}
       <line x1="16" y1={14 + frameH / 2} x2={16 + frameW} y2={14 + frameH / 2} stroke="#1e293b" strokeDasharray="3 3" />
       <line x1={16 + frameW / 2} y1="14" x2={16 + frameW / 2} y2={14 + frameH} stroke="#1e293b" strokeDasharray="3 3" />
+      {source === "Feeder" && duplex && (
+        <rect
+          x={Math.min(16 + frameW - rw, 16 + rx + 5)}
+          y={Math.min(14 + frameH - rh, 14 + ry + 5)}
+          width={Math.max(8, rw - 5)}
+          height={Math.max(8, rh - 5)}
+          rx="2"
+          fill="rgba(16, 185, 129, 0.08)"
+          stroke="#10b981"
+          strokeWidth="1.2"
+          strokeDasharray="4 3"
+        />
+      )}
       <rect
         x={16 + rx}
         y={14 + ry}
@@ -180,7 +203,11 @@ export function ScanBedVector({
         strokeDasharray={edgeDetection ? "5 3" : undefined}
       />
       <text x="68" y="178" textAnchor="middle" fill="#94a3b8" fontSize="9" fontFamily="JetBrains Mono">
-        {source === "Feeder" ? "ADF · 35 SHEETS" : "FLATBED GLASS"}
+        {source === "Feeder"
+          ? duplex
+            ? `ADF DUPLEX · ${feederCapacity}P`
+            : `ADF · ${feederCapacity} SHEETS`
+          : "FLATBED GLASS"}
       </text>
     </svg>
   );

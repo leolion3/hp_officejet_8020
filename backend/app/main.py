@@ -17,7 +17,13 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from app.auth import HpAdaptiveAuth
 from app.config import PrinterSettings, load_settings
-from app.exceptions import PrinterGatewayError, PrinterValidationError
+from app.duplex_store import DuplexSessionStore
+from app.exceptions import (
+    DuplexPageMismatchError,
+    DuplexSessionNotFoundError,
+    PrinterGatewayError,
+    PrinterValidationError,
+)
 from app.gateway import HpPrinterGateway, PrinterGateway
 from pathlib import Path
 from app.ink_store import JsonVirtualInkStore
@@ -25,6 +31,8 @@ from app.schemas import (
     ConsumableItem,
     DashboardResponse,
     DeviceInfo,
+    DuplexCompleteRequest,
+    DuplexSessionInfo,
     HealthResponse,
     LiveStatusResponse,
     PrintJobOptions,
@@ -66,7 +74,10 @@ def _build_lifespan(settings: PrinterSettings):
         client = _create_http_client(settings)
         throttle = asyncio.Semaphore(settings.printer_max_concurrency)
         ink_store = JsonVirtualInkStore(Path(settings.data_dir) / "virtual_ink.json")
-        application.state.gateway = HpPrinterGateway(settings, client, throttle, ink_store)
+        duplex_store = DuplexSessionStore()
+        application.state.gateway = HpPrinterGateway(
+            settings, client, throttle, ink_store, duplex_store
+        )
         application.state.control_gateway = HpControlGateway(settings, client, throttle)
         try:
             yield
@@ -84,6 +95,23 @@ def _register_exception_handlers(application: FastAPI) -> None:
     @application.exception_handler(PrinterValidationError)
     async def _handle_validation_error(_: Request, exc: PrinterValidationError) -> JSONResponse:
         return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+    @application.exception_handler(DuplexSessionNotFoundError)
+    async def _handle_duplex_missing(_: Request, exc: DuplexSessionNotFoundError) -> JSONResponse:
+        return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+    @application.exception_handler(DuplexPageMismatchError)
+    async def _handle_duplex_mismatch(_: Request, exc: DuplexPageMismatchError) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": str(exc),
+                "code": "duplex_page_mismatch",
+                "session_id": exc.session_id,
+                "odd_page_count": exc.odd_page_count,
+                "even_page_count": exc.even_page_count,
+            },
+        )
 
 
 def _register_api_routes(application: FastAPI, settings: PrinterSettings) -> None:
@@ -165,6 +193,82 @@ def _register_api_routes(application: FastAPI, settings: PrinterSettings) -> Non
         data, mime, ext = await gateway.execute_scan(options)
         headers = {"Content-Disposition": _build_content_disposition(options.filename, ext)}
         return Response(content=data, media_type=mime, headers=headers)
+
+    @application.get("/api/scan/duplex/active", response_model=DuplexSessionInfo | None)
+    async def get_active_duplex_scan(request: Request) -> DuplexSessionInfo | None:
+        return await _resolve_gateway(request).get_active_duplex_session()
+
+    @application.post("/api/scan/duplex/start", response_model=DuplexSessionInfo)
+    async def start_duplex_scan(
+        request: Request,
+        color_mode: str = Form("RGB24"),
+        dpi: int = Form(300),
+        intent: str = Form("Document"),
+        content_type: str = Form("TextAndPhoto"),
+        brightness: int = Form(1000),
+        contrast: int = Form(1000),
+        threshold: int = Form(128),
+        x_offset: int = Form(0),
+        y_offset: int = Form(0),
+        width: int = Form(2480),
+        height: int = Form(3508),
+        edge_detection: bool = Form(False),
+        filename: str = Form(""),
+    ) -> DuplexSessionInfo:
+        options = ScanJobOptions(
+            source="Feeder",
+            color_mode=color_mode,
+            dpi=dpi,
+            doc_format="application/pdf",
+            intent=intent,
+            content_type=content_type,
+            brightness=brightness,
+            contrast=contrast,
+            threshold=threshold,
+            x_offset=x_offset,
+            y_offset=y_offset,
+            width=width,
+            height=height,
+            edge_detection=edge_detection,
+            multi_page=True,
+            filename=filename,
+        )
+        return await _resolve_gateway(request).start_duplex_scan(options)
+
+    @application.post("/api/scan/duplex/{session_id}/complete")
+    async def complete_duplex_scan(
+        request: Request,
+        session_id: str,
+        payload: DuplexCompleteRequest,
+    ) -> Response:
+        data, mime, ext, resolved_name, total_pages = await _resolve_gateway(
+            request
+        ).complete_duplex_scan(session_id, payload)
+        headers = {
+            "Content-Disposition": _build_content_disposition(resolved_name, ext),
+            "X-Duplex-Total-Pages": str(total_pages),
+        }
+        return Response(content=data, media_type=mime, headers=headers)
+
+    @application.post("/api/scan/duplex/{session_id}/odd-only")
+    async def download_duplex_odd_only(
+        request: Request,
+        session_id: str,
+        filename: str | None = Query(default=None, max_length=120),
+    ) -> Response:
+        data, mime, ext, resolved_name, total_pages = await _resolve_gateway(
+            request
+        ).download_duplex_odd_only(session_id, filename)
+        headers = {
+            "Content-Disposition": _build_content_disposition(resolved_name, ext),
+            "X-Duplex-Total-Pages": str(total_pages),
+        }
+        return Response(content=data, media_type=mime, headers=headers)
+
+    @application.delete("/api/scan/duplex/{session_id}")
+    async def cancel_duplex_scan(request: Request, session_id: str) -> dict[str, bool]:
+        cancelled = await _resolve_gateway(request).cancel_duplex_scan(session_id)
+        return {"cancelled": cancelled}
 
     @application.post("/api/print", response_model=PrintJobResponse)
     async def trigger_print(

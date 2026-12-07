@@ -12,7 +12,13 @@ from urllib.parse import urljoin, urlparse
 import httpx
 
 from app.config import PrinterSettings
-from app.exceptions import PrinterGatewayError, PrinterValidationError
+from app.duplex_store import DuplexSessionStore
+from app.exceptions import (
+    DuplexPageMismatchError,
+    DuplexSessionNotFoundError,
+    PrinterGatewayError,
+    PrinterValidationError,
+)
 from app.ipp import (
     build_ipp_get_jobs,
     build_ipp_get_printer_state,
@@ -22,7 +28,7 @@ from app.ipp import (
     parse_ipp_status,
     rewrite_ipp_printer_uri,
 )
-from app.media import prepare_print_document, process_scan_pages
+from app.media import assemble_duplex_pdf, prepare_print_document, process_scan_pages
 from app.ink_store import (
     VirtualInkBaseline,
     VirtualInkStore,
@@ -45,6 +51,8 @@ from app.schemas import (
     ConsumableItem,
     DashboardResponse,
     DeviceInfo,
+    DuplexCompleteRequest,
+    DuplexSessionInfo,
     IppJobInfo,
     LiveStatusResponse,
     PrintJobOptions,
@@ -87,6 +95,20 @@ class PrinterGateway(Protocol):
         self, options: ScanJobOptions
     ) -> AsyncIterator[tuple[int, bytes, str, str]]: ...
 
+    async def start_duplex_scan(self, options: ScanJobOptions) -> DuplexSessionInfo: ...
+
+    async def get_active_duplex_session(self) -> DuplexSessionInfo | None: ...
+
+    async def complete_duplex_scan(
+        self, session_id: str, payload: DuplexCompleteRequest
+    ) -> tuple[bytes, str, str, str, int]: ...
+
+    async def download_duplex_odd_only(
+        self, session_id: str, filename: str | None = None
+    ) -> tuple[bytes, str, str, str, int]: ...
+
+    async def cancel_duplex_scan(self, session_id: str) -> bool: ...
+
     async def submit_print_job(
         self, filename: str, mime_type: str, payload: bytes, options: PrintJobOptions
     ) -> PrintJobResponse: ...
@@ -113,11 +135,13 @@ class HpPrinterGateway:
         client: httpx.AsyncClient,
         throttle: asyncio.Semaphore,
         ink_store: VirtualInkStore,
+        duplex_store: DuplexSessionStore | None = None,
     ) -> None:
         self._settings = settings
         self._client = client
         self._throttle = throttle
         self._ink_store = ink_store
+        self._duplex_store = duplex_store or DuplexSessionStore()
 
     async def fetch_dashboard(self) -> DashboardResponse:
         """Auto-fetch all 6 LEDM and eSCL XML resources concurrently with virtual ink baselines.
@@ -226,6 +250,95 @@ class HpPrinterGateway:
                 raise PrinterGatewayError("Scanner returned no image data (check paper in flatbed/ADF).")
         finally:
             await self._cancel_if_needed(job_url, not exhausted)
+
+    async def start_duplex_scan(self, options: ScanJobOptions) -> DuplexSessionInfo:
+        """Execute Pass 1 of a manual double-sided ADF scan and cache odd pages (1, 3, 5, ...).
+
+        Hoare Triple:
+            {P}: options specifies valid ADF scan parameters.
+            C:   Drain ADF until empty (404), cache odd pages in DuplexSessionStore.
+            {Q}: Returns DuplexSessionInfo metadata with odd page count and session ID.
+        """
+        normalized = options.model_copy(
+            update={"source": "Feeder", "doc_format": "application/pdf", "multi_page": True}
+        )
+        self._validate_scan_options(normalized)
+        wire_format = "image/jpeg" if normalized.edge_detection else "application/pdf"
+        job_url = await self._create_escl_job(build_escl_scan_xml(normalized, wire_format))
+        odd_pages = await self._collect_and_finalize_pages(job_url, is_feeder=True)
+        session = await self._duplex_store.create(normalized, wire_format, odd_pages)
+        return session.to_info()
+
+    async def get_active_duplex_session(self) -> DuplexSessionInfo | None:
+        """Return metadata for the most recent unexpired manual duplex session, if any."""
+        session = await self._duplex_store.get_latest()
+        return session.to_info() if session is not None else None
+
+    async def complete_duplex_scan(
+        self, session_id: str, payload: DuplexCompleteRequest
+    ) -> tuple[bytes, str, str, str, int]:
+        """Execute Pass 2 (even pages), interleave in reading order, and build a single PDF.
+
+        Hoare Triple:
+            {P}: session_id references a live DuplexScanSession with >= 1 cached odd page.
+            C:   Scan back sides (or reuse cached mismatch pages), validate counts unless
+                 allow_mismatch is True, interleave odd/even pages into one PDF, and clear cache.
+            {Q}: Returns (pdf_bytes, "application/pdf", "pdf", filename, total_pages).
+        """
+        session = await self._duplex_store.get(session_id)
+        if session is None:
+            raise DuplexSessionNotFoundError(
+                "Duplex scan session expired or not found. Start Pass 1 again."
+            )
+        if payload.use_cached_even:
+            if not session.even_pages:
+                raise PrinterValidationError("No cached back-side pages available for this session.")
+            even_pages = session.even_pages
+        else:
+            job_url = await self._create_escl_job(
+                build_escl_scan_xml(session.options, session.wire_format)
+            )
+            even_pages = await self._collect_and_finalize_pages(job_url, is_feeder=True)
+            if len(even_pages) != len(session.odd_pages) and not payload.allow_mismatch:
+                await self._duplex_store.set_even_pages(session_id, even_pages)
+                raise DuplexPageMismatchError(session_id, len(session.odd_pages), len(even_pages))
+
+        pdf_bytes, total_pages = await asyncio.to_thread(
+            assemble_duplex_pdf,
+            session.odd_pages,
+            even_pages,
+            session.options.edge_detection,
+            payload.reverse_even,
+            payload.rotate_even_180,
+        )
+        await self._duplex_store.delete(session_id)
+        resolved_name = payload.filename if payload.filename is not None else session.options.filename
+        return pdf_bytes, "application/pdf", "pdf", resolved_name, total_pages
+
+    async def download_duplex_odd_only(
+        self, session_id: str, filename: str | None = None
+    ) -> tuple[bytes, str, str, str, int]:
+        """Package cached Pass 1 (odd) pages into a PDF and clear the pending duplex session."""
+        session = await self._duplex_store.get(session_id)
+        if session is None:
+            raise DuplexSessionNotFoundError(
+                "Duplex scan session expired or not found. Start Pass 1 again."
+            )
+        pdf_bytes, total_pages = await asyncio.to_thread(
+            assemble_duplex_pdf,
+            session.odd_pages,
+            [],
+            session.options.edge_detection,
+            False,
+            False,
+        )
+        await self._duplex_store.delete(session_id)
+        resolved_name = filename if filename is not None else session.options.filename
+        return pdf_bytes, "application/pdf", "pdf", resolved_name, total_pages
+
+    async def cancel_duplex_scan(self, session_id: str) -> bool:
+        """Discard a pending manual duplex session and free its cached page buffers."""
+        return await self._duplex_store.delete(session_id)
 
     async def submit_print_job(
         self, filename: str, mime_type: str, payload: bytes, options: PrintJobOptions

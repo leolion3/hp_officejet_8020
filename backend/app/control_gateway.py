@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from typing import Protocol
 
 import httpx
@@ -21,6 +22,7 @@ from app.control_parsers import (
     build_tray_update_xml,
     build_walkup_destination_xml,
     parse_adapters,
+    parse_calibration_state,
     parse_copy_defaults,
     parse_device_policy,
     parse_event_logs,
@@ -59,6 +61,7 @@ _ALLOWED_INTERNAL_JOBS = frozenset({
 _ALLOWED_CDM_CATEGORIES = frozenset({"supply", "wifiNetwork", "fwUpdate", "jobError", "printHead", "systemError"})
 _ALLOWED_RESET_BOOT = frozenset({"none", "partial", "semi"})
 _ALLOWED_FACTORY_MODES = frozenset({"network", "all"})
+_SAFE_UUID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
 class PrinterControlGateway(Protocol):
@@ -182,7 +185,7 @@ class HpControlGateway:
 
     async def delete_walkup_destination(self, uuid: str) -> ActionResult:
         """Remove a Walk-Up Scan-to-Computer destination by UUID."""
-        if not uuid or "/" in uuid or ".." in uuid:
+        if not uuid or not _SAFE_UUID_RE.fullmatch(uuid) or ".." in uuid:
             raise PrinterValidationError("Invalid destination UUID.")
         return await self._write("DELETE", f"/WalkupScanToComp/WalkupScanToCompDestinations/{uuid}", None, "Destination removed")
 
@@ -193,8 +196,12 @@ class HpControlGateway:
         raw, err = await self._get_optional(f"/cdm/telemetry/v1/eventing/events/{category}")
         if err:
             raise PrinterGatewayError(err)
-        data = json.loads(raw) if raw else {}
-        events = list(reversed(data.get("events", [])))[:80]
+        try:
+            data = json.loads(raw) if raw else {}
+        except json.JSONDecodeError as exc:
+            raise PrinterGatewayError(f"Printer returned invalid JSON for telemetry '{category}'.") from exc
+        raw_events = data.get("events", []) if isinstance(data, dict) else []
+        events = list(reversed(raw_events))[:80] if isinstance(raw_events, list) else []
         return CdmTelemetryResponse(category=category, count=len(events), events=events)
 
     def _snapshot_paths(self) -> tuple[str, ...]:
@@ -235,10 +242,9 @@ class HpControlGateway:
             b["/WalkupScanToComp/WalkupScanToCompDestinations"],
             b["/WalkupScanToComp/WalkupScanToCompCaps"],
         )
-        cal_text = b["/Calibration/State"]
-        cal_state = cal_text.split(">")[-2].split("<")[0].strip() if ">" in cal_text else "Unknown"
+        cal_state = parse_calibration_state(b["/Calibration/State"])
         return ControlSnapshotResponse(
-            calibration_state=cal_state or "Unknown",
+            calibration_state=cal_state,
             internal_print_jobs=parse_internal_print_types(b["/DevMgmt/InternalPrintCap.xml"]),
             tray=parse_tray_status(b["/DevMgmt/MediaHandlingDyn.xml"], b["/DevMgmt/MediaHandlingCap.xml"]),
             print_defaults=parse_print_defaults(b["/DevMgmt/PrintConfigDyn.xml"]),
