@@ -191,6 +191,8 @@ class LiveStatusResponse(BaseModel):
     active_print_jobs: list[IppJobInfo] = Field(default_factory=list)
     status_categories: list[str] = Field(default_factory=list)
     scanner_state: str = "Unknown"
+    scanner_reasons: list[str] = Field(default_factory=list)
+    scanner_lid_open: bool = False
     adf_state: str = "Unknown"
     active_scan_jobs: list[ScanJobInfo] = Field(default_factory=list)
 
@@ -238,9 +240,10 @@ class ScannerCapabilities(BaseModel):
 
 
 class ScannerState(BaseModel):
-    """eSCL flatbed, ADF state, and recent scan job history."""
+    """eSCL flatbed, ADF state, scanner reasons, and recent scan job history."""
 
     scanner_state: str = "Unknown"
+    state_reasons: list[str] = Field(default_factory=list)
     adf_state: str = "Unknown"
     recent_jobs: list[ScanJobInfo] = Field(default_factory=list)
 
@@ -302,6 +305,26 @@ class DuplexCompleteRequest(BaseModel):
     rotate_even_180: bool = False
     allow_mismatch: bool = False
     use_cached_even: bool = False
+    filename: str | None = Field(default=None, max_length=120)
+
+
+class FlatbedSessionInfo(BaseModel):
+    """Metadata describing an active multi-page flatbed scan session."""
+
+    session_id: str
+    page_count: int = Field(ge=1)
+    doc_format: str = "application/pdf"
+    dpi: int = 300
+    color_mode: str = "RGB24"
+    edge_detection: bool = False
+    filename: str = ""
+    created_at: str
+    expires_in_sec: int = Field(ge=0)
+
+
+class FlatbedFinishRequest(BaseModel):
+    """Options for finalizing a multi-page flatbed session into one download."""
+
     filename: str | None = Field(default=None, max_length=120)
 
 

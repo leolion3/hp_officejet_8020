@@ -206,13 +206,15 @@ def parse_usage(xml_text: str) -> UsageMetrics:
 
 
 def parse_scanner_state(xml_text: str) -> ScannerState:
-    """Extract scanner state, ADF state, and recent job records from eSCL ScannerStatus XML."""
+    """Extract scanner state, reasons, ADF state, and recent job records from eSCL ScannerStatus XML."""
     root = _safe_parse_xml(xml_text)
     if root is None:
         return ScannerState()
     jobs = [_project_scan_job(node) for node in _iter_elements(root, "JobInfo")[:10]]
+    reasons = [r for r in _collect_unique_texts(root, "StateReason") if r.lower() != "none"]
     return ScannerState(
         scanner_state=_find_text(root, "State", "Unknown"),
+        state_reasons=reasons,
         adf_state=_find_text(root, "AdfState", "Unknown"),
         recent_jobs=jobs,
     )

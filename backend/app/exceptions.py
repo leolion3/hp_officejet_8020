@@ -15,6 +15,10 @@ class DuplexSessionNotFoundError(Exception):
     """Raised when a manual duplex scan session does not exist or has expired."""
 
 
+class FlatbedSessionNotFoundError(Exception):
+    """Raised when a multi-page flatbed scan session does not exist or has expired."""
+
+
 class DuplexPageMismatchError(Exception):
     """Raised when Pass 2 scans a different page count than Pass 1 without override."""
 

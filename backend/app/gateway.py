@@ -16,9 +16,11 @@ from app.duplex_store import DuplexSessionStore
 from app.exceptions import (
     DuplexPageMismatchError,
     DuplexSessionNotFoundError,
+    FlatbedSessionNotFoundError,
     PrinterGatewayError,
     PrinterValidationError,
 )
+from app.flatbed_store import FlatbedSessionStore
 from app.ipp import (
     build_ipp_get_jobs,
     build_ipp_get_printer_state,
@@ -28,7 +30,7 @@ from app.ipp import (
     parse_ipp_status,
     rewrite_ipp_printer_uri,
 )
-from app.media import assemble_duplex_pdf, prepare_print_document, process_scan_pages
+from app.media import assemble_duplex_pdf, prepare_print_document, process_scan_pages, split_pdf_pages
 from app.ink_store import (
     VirtualInkBaseline,
     VirtualInkStore,
@@ -53,13 +55,17 @@ from app.schemas import (
     DeviceInfo,
     DuplexCompleteRequest,
     DuplexSessionInfo,
+    FlatbedFinishRequest,
+    FlatbedSessionInfo,
     IppJobInfo,
     LiveStatusResponse,
     PrintJobOptions,
     PrintJobResponse,
+    PrinterStatus,
     QuietModeUpdateRequest,
     RawEndpointResponse,
     ScanJobOptions,
+    ScannerState,
     VirtualInkCalibrateRequest,
 )
 
@@ -109,6 +115,20 @@ class PrinterGateway(Protocol):
 
     async def cancel_duplex_scan(self, session_id: str) -> bool: ...
 
+    async def start_flatbed_session(self, options: ScanJobOptions) -> FlatbedSessionInfo: ...
+
+    async def get_active_flatbed_session(self) -> FlatbedSessionInfo | None: ...
+
+    async def add_flatbed_page(self, session_id: str) -> FlatbedSessionInfo: ...
+
+    async def remove_last_flatbed_page(self, session_id: str) -> FlatbedSessionInfo | None: ...
+
+    async def finish_flatbed_session(
+        self, session_id: str, payload: FlatbedFinishRequest
+    ) -> tuple[bytes, str, str, str, int]: ...
+
+    async def cancel_flatbed_session(self, session_id: str) -> bool: ...
+
     async def submit_print_job(
         self, filename: str, mime_type: str, payload: bytes, options: PrintJobOptions
     ) -> PrintJobResponse: ...
@@ -136,12 +156,14 @@ class HpPrinterGateway:
         throttle: asyncio.Semaphore,
         ink_store: VirtualInkStore,
         duplex_store: DuplexSessionStore | None = None,
+        flatbed_store: FlatbedSessionStore | None = None,
     ) -> None:
         self._settings = settings
         self._client = client
         self._throttle = throttle
         self._ink_store = ink_store
         self._duplex_store = duplex_store or DuplexSessionStore()
+        self._flatbed_store = flatbed_store or FlatbedSessionStore()
 
     async def fetch_dashboard(self) -> DashboardResponse:
         """Auto-fetch all 6 LEDM and eSCL XML resources concurrently with virtual ink baselines.
@@ -184,6 +206,8 @@ class HpPrinterGateway:
             active_print_jobs=ipp_jobs,
             status_categories=status.categories,
             scanner_state=scanner.scanner_state,
+            scanner_reasons=scanner.state_reasons,
+            scanner_lid_open=_detect_scanner_lid_open(scanner, status, ipp_state["reasons"]),
             adf_state=scanner.adf_state,
             active_scan_jobs=active_scans,
         )
@@ -238,14 +262,16 @@ class HpPrinterGateway:
         yielded = 0
         try:
             # Loop invariant: yielded equals the number of sheets already delivered to caller.
-            for page_num in range(1, _MAX_ADF_PAGES + 1):
-                raw_page = await self._fetch_next_document(job_url)
-                if raw_page is None:
+            for _ in range(_MAX_ADF_PAGES):
+                raw_chunk = await self._fetch_next_document(job_url)
+                if raw_chunk is None:
                     exhausted = True
                     break
-                data, mime, ext = await self._process_single_page(raw_page, options)
-                yielded += 1
-                yield page_num, data, mime, ext
+                individual_pages = await asyncio.to_thread(split_pdf_pages, [raw_chunk])
+                for single_raw in individual_pages:
+                    data, mime, ext = await self._process_single_page(single_raw, options)
+                    yielded += 1
+                    yield yielded, data, mime, ext
             if yielded == 0:
                 raise PrinterGatewayError("Scanner returned no image data (check paper in flatbed/ADF).")
         finally:
@@ -256,8 +282,9 @@ class HpPrinterGateway:
 
         Hoare Triple:
             {P}: options specifies valid ADF scan parameters.
-            C:   Drain ADF until empty (404), cache odd pages in DuplexSessionStore.
-            {Q}: Returns DuplexSessionInfo metadata with odd page count and session ID.
+            C:   Drain ADF until empty (404), expand any bundled multi-page PDF chunks into
+                 individual pages, and cache odd pages in DuplexSessionStore.
+            {Q}: Returns DuplexSessionInfo metadata with exact odd page count and session ID.
         """
         normalized = options.model_copy(
             update={"source": "Feeder", "doc_format": "application/pdf", "multi_page": True}
@@ -265,7 +292,8 @@ class HpPrinterGateway:
         self._validate_scan_options(normalized)
         wire_format = "image/jpeg" if normalized.edge_detection else "application/pdf"
         job_url = await self._create_escl_job(build_escl_scan_xml(normalized, wire_format))
-        odd_pages = await self._collect_and_finalize_pages(job_url, is_feeder=True)
+        raw_odd = await self._collect_and_finalize_pages(job_url, is_feeder=True)
+        odd_pages = await asyncio.to_thread(split_pdf_pages, raw_odd)
         session = await self._duplex_store.create(normalized, wire_format, odd_pages)
         return session.to_info()
 
@@ -281,8 +309,9 @@ class HpPrinterGateway:
 
         Hoare Triple:
             {P}: session_id references a live DuplexScanSession with >= 1 cached odd page.
-            C:   Scan back sides (or reuse cached mismatch pages), validate counts unless
-                 allow_mismatch is True, interleave odd/even pages into one PDF, and clear cache.
+            C:   Scan back sides (or reuse cached mismatch pages), split any bundled PDFs into
+                 per-page entries, validate counts unless allow_mismatch is True, interleave
+                 odd/even pages into one PDF, and clear cache.
             {Q}: Returns (pdf_bytes, "application/pdf", "pdf", filename, total_pages).
         """
         session = await self._duplex_store.get(session_id)
@@ -298,7 +327,8 @@ class HpPrinterGateway:
             job_url = await self._create_escl_job(
                 build_escl_scan_xml(session.options, session.wire_format)
             )
-            even_pages = await self._collect_and_finalize_pages(job_url, is_feeder=True)
+            raw_even = await self._collect_and_finalize_pages(job_url, is_feeder=True)
+            even_pages = await asyncio.to_thread(split_pdf_pages, raw_even)
             if len(even_pages) != len(session.odd_pages) and not payload.allow_mismatch:
                 await self._duplex_store.set_even_pages(session_id, even_pages)
                 raise DuplexPageMismatchError(session_id, len(session.odd_pages), len(even_pages))
@@ -339,6 +369,68 @@ class HpPrinterGateway:
     async def cancel_duplex_scan(self, session_id: str) -> bool:
         """Discard a pending manual duplex session and free its cached page buffers."""
         return await self._duplex_store.delete(session_id)
+
+    async def start_flatbed_session(self, options: ScanJobOptions) -> FlatbedSessionInfo:
+        """Scan page 1 on the flatbed glass and open a multi-page flatbed session."""
+        normalized = options.model_copy(update={"source": "Platen", "multi_page": True})
+        self._validate_scan_options(normalized)
+        wire_format = "image/jpeg" if normalized.edge_detection else normalized.doc_format
+        job_url = await self._create_escl_job(build_escl_scan_xml(normalized, wire_format))
+        pages = await self._collect_and_finalize_pages(job_url, is_feeder=False)
+        session = await self._flatbed_store.create(normalized, wire_format, pages[0])
+        return session.to_info()
+
+    async def get_active_flatbed_session(self) -> FlatbedSessionInfo | None:
+        """Return metadata for the most recent unexpired multi-page flatbed session, if any."""
+        session = await self._flatbed_store.get_latest()
+        return session.to_info() if session is not None else None
+
+    async def add_flatbed_page(self, session_id: str) -> FlatbedSessionInfo:
+        """Scan the next flatbed sheet and append it to an active multi-page flatbed session."""
+        session = await self._flatbed_store.get(session_id)
+        if session is None:
+            raise FlatbedSessionNotFoundError(
+                "Flatbed multi-page session expired or not found. Start a new scan."
+            )
+        job_url = await self._create_escl_job(
+            build_escl_scan_xml(session.options, session.wire_format)
+        )
+        pages = await self._collect_and_finalize_pages(job_url, is_feeder=False)
+        updated = await self._flatbed_store.append_page(session_id, pages[0])
+        if updated is None:
+            raise FlatbedSessionNotFoundError("Flatbed multi-page session expired while scanning.")
+        return updated.to_info()
+
+    async def remove_last_flatbed_page(self, session_id: str) -> FlatbedSessionInfo | None:
+        """Remove the last scanned flatbed page; closes the session if no pages remain."""
+        found, updated = await self._flatbed_store.pop_last_page(session_id)
+        if not found:
+            raise FlatbedSessionNotFoundError("Flatbed multi-page session expired or not found.")
+        return updated.to_info() if updated is not None else None
+
+    async def finish_flatbed_session(
+        self, session_id: str, payload: FlatbedFinishRequest
+    ) -> tuple[bytes, str, str, str, int]:
+        """Combine all cached flatbed pages into a single output file and close the session."""
+        session = await self._flatbed_store.get(session_id)
+        if session is None:
+            raise FlatbedSessionNotFoundError(
+                "Flatbed multi-page session expired or not found."
+            )
+        page_count = len(session.pages)
+        data, mime, ext = await asyncio.to_thread(
+            process_scan_pages,
+            session.pages,
+            session.options.doc_format,
+            session.options.edge_detection,
+        )
+        await self._flatbed_store.delete(session_id)
+        resolved_name = payload.filename if payload.filename is not None else session.options.filename
+        return data, mime, ext, resolved_name, page_count
+
+    async def cancel_flatbed_session(self, session_id: str) -> bool:
+        """Discard a pending multi-page flatbed session and free its cached page buffers."""
+        return await self._flatbed_store.delete(session_id)
 
     async def submit_print_job(
         self, filename: str, mime_type: str, payload: bytes, options: PrintJobOptions
@@ -629,4 +721,24 @@ class HpPrinterGateway:
         if not path.startswith("/") or ".." in path or "://" in path:
             raise PrinterValidationError("Path must start with '/' and remain relative to printer host.")
         return path
+
+
+def _detect_scanner_lid_open(
+    scanner: ScannerState, status: PrinterStatus, ipp_reasons: list[object]
+) -> bool:
+    """Detect flatbed/scanner cover or lid open state across eSCL, LEDM, and IPP signals."""
+    tokens: list[str] = [
+        *scanner.state_reasons,
+        scanner.adf_state,
+        *status.categories,
+        *(alert.alert_id for alert in status.alerts),
+        *(str(r) for r in ipp_reasons),
+    ]
+    for raw in tokens:
+        lower = raw.lower()
+        if "open" not in lower:
+            continue
+        if any(k in lower for k in ("cover", "lid", "door", "hatch", "platen", "interlock")):
+            return True
+    return False
     

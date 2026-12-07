@@ -21,8 +21,11 @@ from app.control_parsers import (
 )
 from app.control_schemas import NetAppsConfig, WalkupCreateRequest
 from app.exceptions import PrinterGatewayError, PrinterValidationError
-from app.media import process_scan_pages
+from app.main import create_app
+from app.media import process_scan_pages, reorganize_pdf
 from app.protocols import parse_scanner_capabilities
+from fastapi.testclient import TestClient
+from pypdf import PdfReader, PdfWriter
 
 
 class TestBackendAuditFixes(unittest.TestCase):
@@ -69,6 +72,39 @@ class TestBackendAuditFixes(unittest.TestCase):
         self.assertEqual(mime, "image/jpeg")
         self.assertEqual(ext, "jpg")
         self.assertTrue(len(data) > 0)
+
+    def test_reorganize_pdf_reorders_deletes_and_rotates_pages(self) -> None:
+        writer = PdfWriter()
+        for w in (100, 200, 300):
+            img = Image.new("RGB", (w, 120), color=(240, 240, 240))
+            buf = io.BytesIO()
+            img.save(buf, format="PDF", resolution=72.0)
+            writer.append(io.BytesIO(buf.getvalue()))
+        src = io.BytesIO()
+        writer.write(src)
+
+        out = reorganize_pdf(src.getvalue(), [(2, 90), (0, 180)])
+        reader = PdfReader(io.BytesIO(out))
+        self.assertEqual(len(reader.pages), 2)
+        self.assertEqual([round(float(p.mediabox.width)) for p in reader.pages], [300, 100])
+        self.assertEqual([p.rotation for p in reader.pages], [90, 180])
+
+        app = create_app(PrinterSettings(printer_host="127.0.0.1"))
+        client = TestClient(app)
+        res = client.post(
+            "/api/pdf/reorganize",
+            files={"file": ("scan.pdf", src.getvalue(), "application/pdf")},
+            data={
+                "operations": '[{"page_index": 2, "rotation": 180}, {"page_index": 1, "rotation": 0}]',
+                "filename": "reordered",
+            },
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.headers["x-scan-total-pages"], "2")
+        self.assertIn('filename="reordered.pdf"', res.headers["content-disposition"])
+        res_reader = PdfReader(io.BytesIO(res.content))
+        self.assertEqual([round(float(p.mediabox.width)) for p in res_reader.pages], [300, 200])
+        self.assertEqual([p.rotation for p in res_reader.pages], [180, 0])
 
 
 class TestControlGatewayValidation(unittest.IsolatedAsyncioTestCase):

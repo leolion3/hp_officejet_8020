@@ -162,6 +162,8 @@ export interface LiveStatusData {
   active_print_jobs: IppJobInfo[];
   status_categories: string[];
   scanner_state: string;
+  scanner_reasons?: string[];
+  scanner_lid_open?: boolean;
   adf_state: string;
   active_scan_jobs: ScanJobInfo[];
 }
@@ -202,6 +204,7 @@ export interface ScannerCapabilities {
 
 export interface ScannerState {
   scanner_state: string;
+  state_reasons?: string[];
   adf_state: string;
   recent_jobs: ScanJobInfo[];
 }
@@ -259,6 +262,23 @@ export interface DuplexCompleteOptions {
   allowMismatch?: boolean;
   useCachedEven?: boolean;
   filename?: string;
+}
+
+export interface FlatbedSessionInfo {
+  session_id: string;
+  page_count: number;
+  doc_format: "application/pdf" | "image/jpeg";
+  dpi: number;
+  color_mode: string;
+  edge_detection: boolean;
+  filename: string;
+  created_at: string;
+  expires_in_sec: number;
+}
+
+export interface PdfPageOperation {
+  page_index: number;
+  rotation: 0 | 90 | 180 | 270;
 }
 
 export interface ScanJobOptions {

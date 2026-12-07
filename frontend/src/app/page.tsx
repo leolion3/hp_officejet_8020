@@ -305,6 +305,7 @@ export default function HomePage() {
             api={printerApi}
             capabilities={dashboard.capabilities}
             adfState={liveStatus?.adf_state || dashboard.scanner.adf_state}
+            scannerLidOpen={liveStatus?.scanner_lid_open ?? false}
             recentJobs={dashboard.scanner.recent_jobs}
           />
         );
@@ -316,55 +317,82 @@ export default function HomePage() {
   }
 
   return (
-    <div className="mx-auto max-w-[1720px] px-3 py-4 sm:px-6 sm:py-5">
-      <TopBar
-        device={dashboard.device}
-        printerUrl={dashboard.printer_url}
-        fetchedAt={dashboard.fetched_at}
-        isOnline={!fetchError && snapshotCount > 0}
-        loading={loading}
-        pollSec={pollSec}
-        activeTabs={activeTabs}
-        multiTabMode={multiTabMode}
-        alertCount={dashboard.status.alerts.length}
-        snapshotCount={snapshotCount}
-        onPollChange={setPollSec}
-        onRefresh={syncAll}
-        onSelectTab={handleSelectTab}
-        onToggleMultiTab={handleToggleMultiTab}
-      />
+    <div className="flex h-dvh flex-col overflow-hidden">
+      {/* Pinned Top Chrome */}
+      <div className="shrink-0 mx-auto w-full max-w-[1720px] px-3 pt-2.5 sm:px-6 sm:pt-4">
+        <TopBar
+          device={dashboard.device}
+          printerUrl={dashboard.printer_url}
+          fetchedAt={dashboard.fetched_at}
+          isOnline={!fetchError && snapshotCount > 0}
+          loading={loading}
+          pollSec={pollSec}
+          activeTabs={activeTabs}
+          multiTabMode={multiTabMode}
+          alertCount={dashboard.status.alerts.length}
+          snapshotCount={snapshotCount}
+          onPollChange={setPollSec}
+          onRefresh={syncAll}
+          onSelectTab={handleSelectTab}
+          onToggleMultiTab={handleToggleMultiTab}
+        />
 
-      <LiveStatusBar
-        live={liveStatus}
-        connected={sseConnected}
-        device={dashboard.device}
-        quietBusy={quietBusy}
-        onQuickToggleQuiet={quickToggleQuiet}
-      />
+        <LiveStatusBar
+          live={liveStatus}
+          connected={sseConnected}
+          device={dashboard.device}
+          quietBusy={quietBusy}
+          onQuickToggleQuiet={quickToggleQuiet}
+        />
+      </div>
 
-      <main className={mainGridClass}>
-        {activeTabs.map((tab) => (
-          <div key={tab} className="min-w-0">
-            {isMultiPane && (
-              <div className="mb-2 flex items-center justify-between px-1 text-xs text-slate-400">
-                <span className="inline-flex items-center gap-1.5 font-display font-semibold text-slate-300">
-                  <i className={`fa-solid ${TAB_META[tab].icon} text-sky-400 text-[11px]`} />
-                  {TAB_META[tab].label}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => closePane(tab)}
-                  className="rounded-md px-1.5 py-0.5 text-slate-500 hover:bg-slate-800 hover:text-slate-200"
-                  title="Close pane"
-                >
-                  <i className="fa-solid fa-xmark" />
-                </button>
-              </div>
-            )}
-            {renderTabContent(tab)}
-          </div>
-        ))}
-      </main>
+      {/* Scrollable Workspace Content */}
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
+        <main className={`mx-auto w-full max-w-[1720px] px-3 py-3 sm:px-6 sm:py-4 ${mainGridClass}`}>
+          {activeTabs.map((tab) => (
+            <div key={tab} className="min-w-0">
+              {isMultiPane && (
+                <div className="mb-2 flex items-center justify-between px-1 text-xs text-slate-400">
+                  <span className="inline-flex items-center gap-1.5 font-display font-semibold text-slate-300">
+                    <i className={`fa-solid ${TAB_META[tab].icon} text-sky-400 text-[11px]`} />
+                    {TAB_META[tab].label}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => closePane(tab)}
+                    className="rounded-md px-1.5 py-0.5 text-slate-500 hover:bg-slate-800 hover:text-slate-200"
+                    title="Close pane"
+                  >
+                    <i className="fa-solid fa-xmark" />
+                  </button>
+                </div>
+              )}
+              {renderTabContent(tab)}
+            </div>
+          ))}
+        </main>
+      </div>
+
+      {/* Sticky Footer */}
+      <footer className="shrink-0 border-t border-slate-800/80 bg-[#07090f]/90 backdrop-blur-md">
+        <div className="mx-auto flex w-full max-w-[1720px] flex-wrap items-center justify-between gap-2 px-3 py-2 sm:px-6 text-[11px] text-slate-500">
+          <span className="font-mono truncate">
+            {dashboard.device.model} · Local Control &amp; IPP/eSCL Proxy
+          </span>
+          <a
+            href="https://isratech.software"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 font-medium text-slate-400 hover:text-sky-400 transition shrink-0"
+          >
+            <span>Built by</span>
+            <span className="font-display font-semibold text-sky-400 hover:text-sky-300">
+              IsraTech
+            </span>
+            <i className="fa-solid fa-arrow-up-right-from-square text-[9px] opacity-75" />
+          </a>
+        </div>
+      </footer>
     </div>
   );
 }

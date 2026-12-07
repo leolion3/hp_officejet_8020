@@ -9,7 +9,7 @@ import unittest
 import httpx
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
-from pypdf import PdfReader
+from pypdf import PdfReader, PdfWriter
 
 from app.config import PrinterSettings
 from app.duplex_store import DuplexSessionStore
@@ -25,6 +25,16 @@ def _make_pdf_page(width: int, height: int) -> bytes:
     img = Image.new("RGB", (width, height), color=(240, 240, 240))
     buf = io.BytesIO()
     img.save(buf, format="PDF", resolution=72.0)
+    return buf.getvalue()
+
+
+def _make_bundled_pdf(widths: list[int], height: int = 120) -> bytes:
+    """Create a single multi-page PDF mimicking HP eSCL ADF bundling all sheets into 1 response."""
+    writer = PdfWriter()
+    for w in widths:
+        writer.append(io.BytesIO(_make_pdf_page(w, height)))
+    buf = io.BytesIO()
+    writer.write(buf)
     return buf.getvalue()
 
 
@@ -272,6 +282,47 @@ class TestDuplexApiFlow(unittest.TestCase):
             json={"reverse_even": True, "rotate_even_180": False},
         )
         self.assertEqual(r_missing.status_code, 404)
+
+    def test_hp_bundled_multipage_pdf_counts_and_reverses_correctly(self) -> None:
+        # Mimics HP OfficeJet Pro eSCL returning ALL 5 sheets in ONE multi-page PDF when edge_detection=False
+        bundled_odd = [_make_bundled_pdf([100, 300, 500, 700, 900])]
+        bundled_even_reversed = [_make_bundled_pdf([1000, 800, 600, 400, 200])]
+        client = self._build_mock_app([bundled_odd, bundled_even_reversed])
+
+        r1 = client.post(
+            "/api/scan/duplex/start",
+            data={"dpi": "300", "edge_detection": "false", "filename": "five-sheets"},
+        )
+        self.assertEqual(r1.status_code, 200)
+        info = r1.json()
+        self.assertEqual(info["odd_page_count"], 5)
+        self.assertEqual(info["odd_page_numbers"], [1, 3, 5, 7, 9])
+
+        r2 = client.post(
+            f"/api/scan/duplex/{info['session_id']}/complete",
+            json={"reverse_even": True, "rotate_even_180": False, "filename": "five-sheets"},
+        )
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(r2.headers["x-duplex-total-pages"], "10")
+        self.assertEqual(
+            _pdf_page_widths(r2.content),
+            [100, 200, 300, 400, 500, 600, 700, 800, 900, 1000],
+        )
+
+    def test_hp_bundled_multipage_pdf_detects_mismatch(self) -> None:
+        bundled_odd = [_make_bundled_pdf([100, 300, 500, 700, 900])]
+        bundled_even_short = [_make_bundled_pdf([800, 600, 400, 200])]
+        client = self._build_mock_app([bundled_odd, bundled_even_short])
+
+        sid = client.post("/api/scan/duplex/start", data={"edge_detection": "false"}).json()["session_id"]
+        r_conflict = client.post(
+            f"/api/scan/duplex/{sid}/complete",
+            json={"reverse_even": True, "rotate_even_180": False},
+        )
+        self.assertEqual(r_conflict.status_code, 409)
+        body = r_conflict.json()
+        self.assertEqual(body["odd_page_count"], 5)
+        self.assertEqual(body["even_page_count"], 4)
 
 
 if __name__ == "__main__":

@@ -90,7 +90,7 @@ export function TopBar(props: TopBarProps) {
   }
 
   return (
-    <header className="mb-4 rounded-2xl border border-slate-800/90 bg-slate-900/80 backdrop-blur-md px-4 py-3.5 sm:px-5 shadow-xl">
+    <header className="mb-2.5 sm:mb-3 rounded-2xl border border-slate-800/90 bg-slate-900/80 backdrop-blur-md px-3.5 py-2.5 sm:px-5 sm:py-3 shadow-xl">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0 flex-1">
           <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400">
@@ -112,7 +112,7 @@ export function TopBar(props: TopBarProps) {
                 </span>
               )}
             </div>
-            <p className="font-mono text-[11px] text-slate-400 break-all sm:truncate">
+            <p className="font-mono text-[10px] sm:text-[11px] text-slate-400 truncate">
               {props.printerUrl}
               {props.device.firmware !== "Unknown" ? ` · FW ${props.device.firmware}` : ""}
               {syncTime ? ` · Synced ${syncTime}` : ""}

@@ -3,7 +3,9 @@ import type {
   DeviceInfo,
   DuplexCompleteOptions,
   DuplexSessionInfo,
+  FlatbedSessionInfo,
   LiveStatusData,
+  PdfPageOperation,
   PrintJobOptions,
   PrintJobResult,
   QuietModePayload,
@@ -56,6 +58,17 @@ export interface PrinterApiClient {
     filename?: string
   ): Promise<ScanFileResult>;
   cancelDuplexScan(sessionId: string): Promise<void>;
+  getActiveFlatbedSession(): Promise<FlatbedSessionInfo | null>;
+  startFlatbedSession(options: ScanJobOptions): Promise<FlatbedSessionInfo>;
+  addFlatbedPage(sessionId: string): Promise<FlatbedSessionInfo>;
+  removeLastFlatbedPage(sessionId: string): Promise<FlatbedSessionInfo | null>;
+  finishFlatbedSession(sessionId: string, filename?: string): Promise<ScanFileResult>;
+  cancelFlatbedSession(sessionId: string): Promise<void>;
+  reorganizePdf(
+    pdfBlob: Blob,
+    operations: PdfPageOperation[],
+    filename?: string
+  ): Promise<ScanFileResult>;
   submitPrint(file: File, options: PrintJobOptions): Promise<PrintJobResult>;
   inspectRaw(path: string): Promise<RawEndpointResult>;
   calibrateVirtualInk(
@@ -232,6 +245,94 @@ export class HttpPrinterApiClient implements PrinterApiClient {
   }
 
   /**
+   * Fetch the latest active multi-page flatbed scan session cached on the backend, if any.
+   */
+  async getActiveFlatbedSession(): Promise<FlatbedSessionInfo | null> {
+    const response = await fetch(`${this.apiPrefix}/scan/flatbed/active`, { cache: "no-store" });
+    return this.parseJsonOrThrow<FlatbedSessionInfo | null>(response);
+  }
+
+  /**
+   * Scan page 1 on the flatbed and open a multi-page flatbed session.
+   */
+  async startFlatbedSession(options: ScanJobOptions): Promise<FlatbedSessionInfo> {
+    const response = await fetch(`${this.apiPrefix}/scan/flatbed/start`, {
+      method: "POST",
+      body: this.buildFlatbedStartForm(options),
+    });
+    return this.parseJsonOrThrow<FlatbedSessionInfo>(response);
+  }
+
+  /**
+   * Scan the next flatbed sheet and append it to an active multi-page flatbed session.
+   */
+  async addFlatbedPage(sessionId: string): Promise<FlatbedSessionInfo> {
+    const encoded = encodeURIComponent(sessionId);
+    const response = await fetch(`${this.apiPrefix}/scan/flatbed/${encoded}/next`, {
+      method: "POST",
+    });
+    return this.parseJsonOrThrow<FlatbedSessionInfo>(response);
+  }
+
+  /**
+   * Remove the most recently scanned flatbed page; returns null if the session became empty.
+   */
+  async removeLastFlatbedPage(sessionId: string): Promise<FlatbedSessionInfo | null> {
+    const encoded = encodeURIComponent(sessionId);
+    const response = await fetch(`${this.apiPrefix}/scan/flatbed/${encoded}/last`, {
+      method: "DELETE",
+    });
+    return this.parseJsonOrThrow<FlatbedSessionInfo | null>(response);
+  }
+
+  /**
+   * Combine all cached flatbed pages into one download and close the session.
+   */
+  async finishFlatbedSession(sessionId: string, filename?: string): Promise<ScanFileResult> {
+    const encoded = encodeURIComponent(sessionId);
+    const response = await fetch(`${this.apiPrefix}/scan/flatbed/${encoded}/finish`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        filename: filename !== undefined ? filename.trim() : null,
+      }),
+    });
+    await this.assertOk(response);
+    return this.resolveSessionFile(response, filename ?? "");
+  }
+
+  /**
+   * Cancel and discard an active multi-page flatbed scan session.
+   */
+  async cancelFlatbedSession(sessionId: string): Promise<void> {
+    const encoded = encodeURIComponent(sessionId);
+    const response = await fetch(`${this.apiPrefix}/scan/flatbed/${encoded}`, {
+      method: "DELETE",
+    });
+    await this.assertOk(response);
+  }
+
+  /**
+   * Reorder, rotate, or remove pages in a scanned PDF via the backend pypdf engine.
+   */
+  async reorganizePdf(
+    pdfBlob: Blob,
+    operations: PdfPageOperation[],
+    filename?: string
+  ): Promise<ScanFileResult> {
+    const form = new FormData();
+    form.append("file", pdfBlob, "scan.pdf");
+    form.append("operations", JSON.stringify(operations));
+    form.append("filename", (filename ?? "").trim());
+    const response = await fetch(`${this.apiPrefix}/pdf/reorganize`, {
+      method: "POST",
+      body: form,
+    });
+    await this.assertOk(response);
+    return this.resolveSessionFile(response, filename ?? "", "pdf");
+  }
+
+  /**
    * Upload a document and submit an IPP 2.0 print job.
    *
    * Hoare Triple:
@@ -316,13 +417,25 @@ export class HttpPrinterApiClient implements PrinterApiClient {
     response: Response,
     requestedName: string
   ): Promise<ScanFileResult> {
+    return this.resolveSessionFile(response, requestedName, "pdf");
+  }
+
+  private async resolveSessionFile(
+    response: Response,
+    requestedName: string,
+    fallbackExt?: string
+  ): Promise<ScanFileResult> {
     const contentType = response.headers.get("content-type") || "application/pdf";
+    const ext =
+      fallbackExt ||
+      (contentType.includes("zip") ? "zip" : contentType.includes("pdf") ? "pdf" : "jpg");
     const filename = this.parseDownloadFilename(
       response.headers.get("content-disposition"),
       requestedName,
-      "pdf"
+      ext
     );
-    const rawPages = response.headers.get("x-duplex-total-pages");
+    const rawPages =
+      response.headers.get("x-duplex-total-pages") || response.headers.get("x-scan-total-pages");
     const parsedPages = rawPages ? Number.parseInt(rawPages, 10) : NaN;
     return {
       page: 1,
@@ -558,6 +671,25 @@ export class HttpPrinterApiClient implements PrinterApiClient {
     return this.createFormData({
       color_mode: options.colorMode,
       dpi: String(options.dpi),
+      intent: options.intent,
+      content_type: options.contentType,
+      brightness: String(options.brightness),
+      contrast: String(options.contrast),
+      threshold: String(options.threshold),
+      x_offset: String(options.xOffset),
+      y_offset: String(options.yOffset),
+      width: String(options.width),
+      height: String(options.height),
+      edge_detection: String(options.edgeDetection),
+      filename: options.filename.trim(),
+    });
+  }
+
+  private buildFlatbedStartForm(options: ScanJobOptions): FormData {
+    return this.createFormData({
+      color_mode: options.colorMode,
+      dpi: String(options.dpi),
+      doc_format: options.docFormat,
       intent: options.intent,
       content_type: options.contentType,
       brightness: String(options.brightness),

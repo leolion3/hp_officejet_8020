@@ -2,9 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ScanBedVector } from "@/components/PrinterVectors";
+import { ScanPdfOrganizer } from "@/components/ScanPdfOrganizer";
 import { DuplexMismatchError, type PrinterApiClient } from "@/lib/printerApi";
 import type {
   DuplexSessionInfo,
+  FlatbedSessionInfo,
   ScanJobInfo,
   ScanJobOptions,
   ScannerCapabilities,
@@ -18,13 +20,30 @@ const REGION_PRESETS = [
   { label: "Max Hardware Area", w: 2550, h: 4200 },
 ];
 
-const DUPLEX_PREFS_KEY = "hp_webui_duplex_prefs_v1";
-const AUTO_SCAN_DELAY_SEC = 3;
+const SCAN_PREFS_KEY = "hp_webui_scan_studio_prefs_v2";
+const LEGACY_DUPLEX_PREFS_KEY = "hp_webui_duplex_prefs_v1";
+const AUTO_SCAN_DELAY_SEC = 2;
 
-interface DuplexPrefs {
+interface PersistedScanPrefs {
+  source: "Platen" | "Feeder";
+  colorMode: ScanJobOptions["colorMode"];
+  dpi: number;
+  docFormat: ScanJobOptions["docFormat"];
+  intent: ScanJobOptions["intent"];
+  contentType: ScanJobOptions["contentType"];
+  brightness: number;
+  contrast: number;
+  threshold: number;
+  width: number;
+  height: number;
+  edgeDetection: boolean;
+  multiPage: boolean;
+  duplexMode: boolean;
+  flatbedMultiPage: boolean;
+  autoScanOnInsert: boolean;
+  autoScanOnLidClose: boolean;
   reverseEven: boolean;
   rotateEven180: boolean;
-  autoContinue: boolean;
 }
 
 interface DuplexMismatchState {
@@ -33,16 +52,33 @@ interface DuplexMismatchState {
   message: string;
 }
 
+type BusyPhase =
+  | null
+  | "scan"
+  | "pass1"
+  | "pass2"
+  | "finalize"
+  | "flatbedStart"
+  | "flatbedNext"
+  | "flatbedFinish";
+
 interface ScanStudioCardProps {
   api: PrinterApiClient;
   capabilities: ScannerCapabilities;
   adfState: string;
+  scannerLidOpen: boolean;
   recentJobs: ScanJobInfo[];
 }
 
-export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: ScanStudioCardProps) {
+export function ScanStudioCard({
+  api,
+  capabilities,
+  adfState,
+  scannerLidOpen,
+  recentJobs,
+}: ScanStudioCardProps) {
   const [options, setOptions] = useState<ScanJobOptions>({
-    source: "Platen",
+    source: capabilities.adf ? "Feeder" : "Platen",
     colorMode: "RGB24",
     dpi: 300,
     docFormat: "application/pdf",
@@ -60,27 +96,51 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
     filename: "",
   });
   const [duplexMode, setDuplexMode] = useState(false);
-  const [duplexSession, setDuplexSession] = useState<DuplexSessionInfo | null>(null);
-  const [mismatch, setMismatch] = useState<DuplexMismatchState | null>(null);
+  const [flatbedMultiPage, setFlatbedMultiPage] = useState(false);
   const [reverseEven, setReverseEven] = useState(true);
   const [rotateEven180, setRotateEven180] = useState(false);
-  const [autoContinue, setAutoContinue] = useState(false);
-  const [autoCountdown, setAutoCountdown] = useState<number | null>(null);
-  const [busyPhase, setBusyPhase] = useState<null | "scan" | "pass1" | "pass2" | "finalize">(null);
+  const [autoScanOnInsert, setAutoScanOnInsert] = useState(true);
+  const [autoScanOnLidClose, setAutoScanOnLidClose] = useState(true);
+
+  const [duplexSession, setDuplexSession] = useState<DuplexSessionInfo | null>(null);
+  const [flatbedSession, setFlatbedSession] = useState<FlatbedSessionInfo | null>(null);
+  const [mismatch, setMismatch] = useState<DuplexMismatchState | null>(null);
+  const [autoCountdown, setAutoCountdown] = useState<{
+    seconds: number;
+    kind: "adfStart" | "adfPass2" | "flatbedNext";
+  } | null>(null);
+
+  const [busyPhase, setBusyPhase] = useState<BusyPhase>(null);
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [reviewPdf, setReviewPdf] = useState<{ blob: Blob; filename: string } | null>(null);
   const [previewUrl, setPreviewUrl] = useState("");
   const [previewMime, setPreviewMime] = useState("");
   const [widthDraft, setWidthDraft] = useState("2480");
   const [heightDraft, setHeightDraft] = useState("3508");
 
-  const sawEmptyAfterPass1Ref = useRef(false);
-  const autoSuppressedRef = useRef(false);
-  const completePass2Ref = useRef<() => Promise<void>>(async () => undefined);
+  const organizerRef = useRef<HTMLDivElement | null>(null);
+
+  const prefsHydratedRef = useRef(false);
+  const adfStateRef = useRef(adfState);
+  const sawAdfEmptyRef = useRef(false);
+  const adfAutoSuppressedRef = useRef(false);
+  const sawLidOpenRef = useRef(false);
+  const lidAutoSuppressedRef = useRef(false);
+  const triggerAutoActionRef = useRef<(kind: "adfStart" | "adfPass2" | "flatbedNext") => void>(
+    () => undefined
+  );
+
+  useEffect(() => {
+    adfStateRef.current = adfState;
+  }, [adfState]);
 
   const busy = busyPhase !== null;
-  const settingsLocked = busy || duplexSession !== null;
+  const activeSession = duplexSession !== null || flatbedSession !== null;
+  const settingsLocked = busy || activeSession;
   const isDuplexActive = options.source === "Feeder" && duplexMode;
-  const activeCaps = options.source === "Feeder" && capabilities.adf ? capabilities.adf : capabilities.platen;
+  const isFlatbedMultiActive = options.source === "Platen" && flatbedMultiPage;
+  const activeCaps =
+    options.source === "Feeder" && capabilities.adf ? capabilities.adf : capabilities.platen;
   const feederCapacity = capabilities.adf?.feeder_capacity ?? 35;
   const separateAdf = options.source === "Feeder" && !options.multiPage && !isDuplexActive;
   const adfCleanLabel = adfState.replace(/^ScannerAdf/i, "");
@@ -89,15 +149,19 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
 
   const extHint = isDuplexActive
     ? ".pdf"
-    : separateAdf
+    : isFlatbedMultiActive
       ? options.docFormat === "application/pdf"
-        ? "-01.pdf"
-        : "-01.jpg"
-      : options.docFormat === "application/pdf"
         ? ".pdf"
-        : options.source === "Feeder"
-          ? ".zip"
-          : ".jpg";
+        : ".zip"
+      : separateAdf
+        ? options.docFormat === "application/pdf"
+          ? "-01.pdf"
+          : "-01.jpg"
+        : options.docFormat === "application/pdf"
+          ? ".pdf"
+          : options.source === "Feeder"
+            ? ".zip"
+            : ".jpg";
 
   useEffect(() => {
     return () => {
@@ -106,14 +170,99 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
   }, [previewUrl]);
 
   useEffect(() => {
+    if (reviewPdf) {
+      organizerRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, [reviewPdf]);
+
+  useEffect(() => {
     setWidthDraft(String(options.width));
     setHeightDraft(String(options.height));
   }, [options.width, options.height]);
 
+  // Hydrate all last-used scan settings from localStorage on mount
+  useEffect(() => {
+    const saved = readScanPrefs();
+    if (saved) {
+      const nextSource = saved.source === "Feeder" && !capabilities.adf ? "Platen" : saved.source;
+      setDuplexMode(saved.duplexMode);
+      setFlatbedMultiPage(saved.flatbedMultiPage);
+      setReverseEven(saved.reverseEven);
+      setRotateEven180(saved.rotateEven180);
+      setAutoScanOnInsert(saved.autoScanOnInsert);
+      setAutoScanOnLidClose(saved.autoScanOnLidClose);
+      setOptions((prev) => ({
+        ...prev,
+        source: nextSource,
+        colorMode: saved.colorMode,
+        dpi: saved.dpi,
+        docFormat: nextSource === "Feeder" && saved.duplexMode ? "application/pdf" : saved.docFormat,
+        intent: saved.intent,
+        contentType: saved.contentType,
+        brightness: saved.brightness,
+        contrast: saved.contrast,
+        threshold: saved.threshold,
+        width: saved.width,
+        height: saved.height,
+        edgeDetection: saved.edgeDetection,
+        multiPage: nextSource === "Feeder" && saved.duplexMode ? true : saved.multiPage,
+      }));
+    }
+    prefsHydratedRef.current = true;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Persist scan preferences automatically whenever the user adjusts any setting
+  useEffect(() => {
+    if (!prefsHydratedRef.current) return;
+    writeScanPrefs({
+      source: options.source,
+      colorMode: options.colorMode,
+      dpi: options.dpi,
+      docFormat: options.docFormat,
+      intent: options.intent,
+      contentType: options.contentType,
+      brightness: options.brightness,
+      contrast: options.contrast,
+      threshold: options.threshold,
+      width: options.width,
+      height: options.height,
+      edgeDetection: options.edgeDetection,
+      multiPage: options.multiPage,
+      duplexMode,
+      flatbedMultiPage,
+      autoScanOnInsert,
+      autoScanOnLidClose,
+      reverseEven,
+      rotateEven180,
+    });
+  }, [
+    options.source,
+    options.colorMode,
+    options.dpi,
+    options.docFormat,
+    options.intent,
+    options.contentType,
+    options.brightness,
+    options.contrast,
+    options.threshold,
+    options.width,
+    options.height,
+    options.edgeDetection,
+    options.multiPage,
+    duplexMode,
+    flatbedMultiPage,
+    autoScanOnInsert,
+    autoScanOnLidClose,
+    reverseEven,
+    rotateEven180,
+  ]);
+
   // Keep selected DPI and scan bounds valid when live hardware capabilities load
   useEffect(() => {
-    if (duplexSession) return;
-    const caps = options.source === "Feeder" && capabilities.adf ? capabilities.adf : capabilities.platen;
+    if (activeSession) return;
+    const caps =
+      options.source === "Feeder" && capabilities.adf ? capabilities.adf : capabilities.platen;
     const validRes = caps.resolutions.length > 0 ? caps.resolutions : [300];
     const nextDpi = validRes.includes(options.dpi)
       ? options.dpi
@@ -125,76 +274,74 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
     if (nextDpi !== options.dpi || nextW !== options.width || nextH !== options.height) {
       setOptions((prev) => ({ ...prev, dpi: nextDpi, width: nextW, height: nextH }));
     }
-  }, [capabilities, duplexSession, options.dpi, options.height, options.source, options.width]);
+  }, [capabilities, activeSession, options.dpi, options.height, options.source, options.width]);
 
-  // Load persisted duplex preferences (back-side order, 180° flip, auto-start)
+  // Restore any active backend duplex or flatbed session (survives tab switches / reloads)
   useEffect(() => {
-    const saved = readDuplexPrefs();
-    if (!saved) return;
-    setReverseEven(saved.reverseEven);
-    setRotateEven180(saved.rotateEven180);
-    setAutoContinue(saved.autoContinue);
-  }, []);
-
-  // Restore any active backend duplex session (survives tab switches / reloads)
-  useEffect(() => {
-    let active = true;
-    void api
-      .getActiveDuplexSession()
-      .then((session) => {
-        if (!active || !session) return;
-        setDuplexSession(session);
+    let mounted = true;
+    void Promise.all([
+      api.getActiveDuplexSession().catch(() => null),
+      api.getActiveFlatbedSession().catch(() => null),
+    ]).then(([dup, fb]) => {
+      if (!mounted) return;
+      if (dup) {
+        setDuplexSession(dup);
         setDuplexMode(true);
-        sawEmptyAfterPass1Ref.current = isAdfEmpty(adfState);
-        autoSuppressedRef.current = false;
+        sawAdfEmptyRef.current = isAdfEmpty(adfStateRef.current);
+        adfAutoSuppressedRef.current = false;
         setOptions((prev) => ({
           ...prev,
           source: "Feeder",
           docFormat: "application/pdf",
           multiPage: true,
-          dpi: session.dpi,
-          colorMode: session.color_mode as ScanJobOptions["colorMode"],
-          edgeDetection: session.edge_detection,
-          filename: session.filename || prev.filename,
+          dpi: dup.dpi,
+          colorMode: dup.color_mode as ScanJobOptions["colorMode"],
+          edgeDetection: dup.edge_detection,
+          filename: dup.filename || prev.filename,
         }));
-        if (session.even_page_count > 0 && session.even_page_count !== session.odd_page_count) {
+        if (dup.even_page_count > 0 && dup.even_page_count !== dup.odd_page_count) {
           setMismatch({
-            oddCount: session.odd_page_count,
-            evenCount: session.even_page_count,
-            message: `Front pass cached ${session.odd_page_count} page(s), but back pass scanned ${session.even_page_count} page(s). Reload back sides to retry, or combine anyway.`,
+            oddCount: dup.odd_page_count,
+            evenCount: dup.even_page_count,
+            message: `Front pass cached ${dup.odd_page_count} page(s), but back pass scanned ${dup.even_page_count} page(s). Reload back sides to retry, or combine anyway.`,
           });
         }
-      })
-      .catch(() => undefined);
+        return;
+      }
+      if (fb) {
+        setFlatbedSession(fb);
+        setFlatbedMultiPage(true);
+        sawLidOpenRef.current = false;
+        lidAutoSuppressedRef.current = false;
+        setOptions((prev) => ({
+          ...prev,
+          source: "Platen",
+          docFormat: fb.doc_format,
+          multiPage: true,
+          dpi: fb.dpi,
+          colorMode: fb.color_mode as ScanJobOptions["colorMode"],
+          edgeDetection: fb.edge_detection,
+          filename: fb.filename || prev.filename,
+        }));
+      }
+    });
     return () => {
-      active = false;
+      mounted = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api]);
-
-  function savePrefs(next: Partial<DuplexPrefs>) {
-    const merged: DuplexPrefs = {
-      reverseEven: next.reverseEven ?? reverseEven,
-      rotateEven180: next.rotateEven180 ?? rotateEven180,
-      autoContinue: next.autoContinue ?? autoContinue,
-    };
-    setReverseEven(merged.reverseEven);
-    setRotateEven180(merged.rotateEven180);
-    setAutoContinue(merged.autoContinue);
-    writeDuplexPrefs(merged);
-  }
 
   function patch<K extends keyof ScanJobOptions>(key: K, value: ScanJobOptions[K]) {
     setOptions((prev) => ({ ...prev, [key]: value }));
   }
 
   function switchSource(nextSource: "Platen" | "Feeder") {
-    if (duplexSession) return;
-    const nextCaps = nextSource === "Feeder" && capabilities.adf ? capabilities.adf : capabilities.platen;
+    if (activeSession) return;
+    const nextCaps =
+      nextSource === "Feeder" && capabilities.adf ? capabilities.adf : capabilities.platen;
     const maxDpi = Math.max(...nextCaps.resolutions);
-    if (nextSource === "Platen") {
-      setDuplexMode(false);
-    }
+    setAutoCountdown(null);
+    sawAdfEmptyRef.current = isAdfEmpty(adfStateRef.current);
+    adfAutoSuppressedRef.current = false;
     setOptions((prev) => ({
       ...prev,
       source: nextSource,
@@ -229,11 +376,11 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
     }));
   }
 
-  async function handleStartDuplexPass1() {
+  const handleStartDuplexPass1 = useCallback(async () => {
+    setAutoCountdown(null);
     setBusyPhase("pass1");
     setStatus(null);
     setMismatch(null);
-    setAutoCountdown(null);
     try {
       const session = await api.startDuplexScan({
         ...options,
@@ -242,13 +389,14 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
         multiPage: true,
       });
       setDuplexSession(session);
-      sawEmptyAfterPass1Ref.current = isAdfEmpty(adfState);
-      autoSuppressedRef.current = false;
+      sawAdfEmptyRef.current = isAdfEmpty(adfStateRef.current);
+      adfAutoSuppressedRef.current = false;
       setStatus({
         ok: true,
         text: `Pass 1 complete: cached ${session.odd_page_count} front page(s) (${formatPageList(session.odd_page_numbers)}). Reinsert stack for back sides.`,
       });
     } catch (error) {
+      adfAutoSuppressedRef.current = true;
       setStatus({
         ok: false,
         text: error instanceof Error ? error.message : String(error),
@@ -256,7 +404,7 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
     } finally {
       setBusyPhase(null);
     }
-  }
+  }, [api, options]);
 
   const handleCompleteDuplexPass2 = useCallback(
     async (opts?: { allowMismatch?: boolean; useCachedEven?: boolean }) => {
@@ -272,13 +420,15 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
           useCachedEven: opts?.useCachedEven,
           filename: options.filename,
         });
-        triggerBlobDownload(file.blob, file.filename);
         const pageSummary = file.totalPages ? `${file.totalPages} pages combined in order · ` : "";
         setDuplexSession(null);
         setMismatch(null);
+        sawAdfEmptyRef.current = isAdfEmpty(adfStateRef.current);
+        adfAutoSuppressedRef.current = false;
+        setReviewPdf({ blob: file.blob, filename: file.filename });
         setStatus({
           ok: true,
-          text: `Downloaded ${file.filename} (${pageSummary}${(file.blob.size / 1024).toFixed(1)} KB)`,
+          text: `Ready to review ${file.filename} (${pageSummary}${(file.blob.size / 1024).toFixed(1)} KB). Reorder pages below or click Download PDF.`,
         });
       } catch (error) {
         if (error instanceof DuplexMismatchError) {
@@ -290,10 +440,10 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
           setDuplexSession((prev) =>
             prev ? { ...prev, even_page_count: error.evenPageCount } : prev
           );
-          autoSuppressedRef.current = true;
+          adfAutoSuppressedRef.current = true;
           setStatus({ ok: false, text: error.message });
         } else {
-          autoSuppressedRef.current = true;
+          adfAutoSuppressedRef.current = true;
           setStatus({
             ok: false,
             text: error instanceof Error ? error.message : String(error),
@@ -306,40 +456,169 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
     [api, duplexSession, options.filename, reverseEven, rotateEven180]
   );
 
-  useEffect(() => {
-    completePass2Ref.current = () => handleCompleteDuplexPass2();
-  }, [handleCompleteDuplexPass2]);
-
-  // Track ADF empty -> loaded transition for optional hands-free Pass 2 auto-start
-  useEffect(() => {
-    if (!duplexSession || busy || mismatch) {
-      setAutoCountdown(null);
-      return;
-    }
-    if (adfEmpty) {
-      sawEmptyAfterPass1Ref.current = true;
-      autoSuppressedRef.current = false;
-      setAutoCountdown(null);
-      return;
-    }
-    if (!autoContinue || !adfLoaded || !sawEmptyAfterPass1Ref.current || autoSuppressedRef.current) {
-      setAutoCountdown(null);
-      return;
-    }
-    setAutoCountdown(AUTO_SCAN_DELAY_SEC);
-    const interval = window.setInterval(() => {
-      setAutoCountdown((prev) => {
-        if (prev === null) return null;
-        if (prev <= 1) {
-          window.clearInterval(interval);
-          void completePass2Ref.current();
-          return null;
+  const handleStandardScan = useCallback(async () => {
+    setAutoCountdown(null);
+    setBusyPhase("scan");
+    setStatus(null);
+    let count = 0;
+    let totalBytes = 0;
+    let firstName = "";
+    let lastName = "";
+    try {
+      const isSeparate = options.source === "Feeder" && !options.multiPage;
+      await api.runScan(options, (file) => {
+        count += 1;
+        totalBytes += file.blob.size;
+        if (!firstName) firstName = file.filename;
+        lastName = file.filename;
+        if (!isSeparate && file.contentType.includes("pdf")) {
+          setReviewPdf({ blob: file.blob, filename: file.filename });
+          setStatus({
+            ok: true,
+            text: `Ready to review ${file.filename} (${(file.blob.size / 1024).toFixed(1)} KB). Reorder pages below or click Download PDF.`,
+          });
+          return;
         }
-        return prev - 1;
+        triggerBlobDownload(file.blob, file.filename);
+        if (file.contentType.startsWith("image/")) {
+          setPreviewMime(file.contentType);
+          setPreviewUrl(URL.createObjectURL(file.blob));
+        }
+        setStatus({
+          ok: true,
+          text:
+            count === 1
+              ? `Downloaded ${file.filename} (${(file.blob.size / 1024).toFixed(1)} KB)`
+              : `Downloaded ${count} files (${firstName} … ${lastName}, ${(totalBytes / 1024).toFixed(1)} KB)`,
+        });
       });
-    }, 1000);
-    return () => window.clearInterval(interval);
-  }, [adfEmpty, adfLoaded, autoContinue, busy, duplexSession, mismatch]);
+      sawAdfEmptyRef.current = isAdfEmpty(adfStateRef.current);
+      adfAutoSuppressedRef.current = false;
+    } catch (error) {
+      adfAutoSuppressedRef.current = true;
+      const msg = error instanceof Error ? error.message : String(error);
+      const prefix = count > 0 ? `Downloaded ${count} page(s) before error: ` : "";
+      setStatus({ ok: false, text: `${prefix}${msg}` });
+    } finally {
+      setBusyPhase(null);
+    }
+  }, [api, options]);
+
+  const handleStartFlatbedMulti = useCallback(async () => {
+    setAutoCountdown(null);
+    setBusyPhase("flatbedStart");
+    setStatus(null);
+    try {
+      const session = await api.startFlatbedSession({
+        ...options,
+        source: "Platen",
+        multiPage: true,
+      });
+      setFlatbedSession(session);
+      sawLidOpenRef.current = false;
+      lidAutoSuppressedRef.current = false;
+      setStatus({
+        ok: true,
+        text: "Scanned Page 1. Swap the sheet and close the scanner lid to auto-scan Page 2, or click Scan Page 2.",
+      });
+    } catch (error) {
+      setStatus({
+        ok: false,
+        text: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setBusyPhase(null);
+    }
+  }, [api, options]);
+
+  const handleAddFlatbedPage = useCallback(async () => {
+    if (!flatbedSession) return;
+    setAutoCountdown(null);
+    setBusyPhase("flatbedNext");
+    setStatus(null);
+    try {
+      const updated = await api.addFlatbedPage(flatbedSession.session_id);
+      setFlatbedSession(updated);
+      sawLidOpenRef.current = false;
+      lidAutoSuppressedRef.current = false;
+      setStatus({
+        ok: true,
+        text: `Scanned Page ${updated.page_count} (${updated.page_count} pages cached). Place next sheet & close lid, or click Done.`,
+      });
+    } catch (error) {
+      lidAutoSuppressedRef.current = true;
+      setStatus({
+        ok: false,
+        text: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setBusyPhase(null);
+    }
+  }, [api, flatbedSession]);
+
+  async function handleUndoFlatbedPage() {
+    if (!flatbedSession) return;
+    setAutoCountdown(null);
+    setBusyPhase("flatbedFinish");
+    setStatus(null);
+    try {
+      const updated = await api.removeLastFlatbedPage(flatbedSession.session_id);
+      setFlatbedSession(updated);
+      sawLidOpenRef.current = false;
+      setStatus({
+        ok: true,
+        text: updated
+          ? `Removed last page (${updated.page_count} page(s) remaining).`
+          : "Removed last page and closed flatbed session.",
+      });
+    } catch (error) {
+      setStatus({ ok: false, text: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setBusyPhase(null);
+    }
+  }
+
+  async function handleFinishFlatbedMulti() {
+    if (!flatbedSession) return;
+    setAutoCountdown(null);
+    setBusyPhase("flatbedFinish");
+    setStatus(null);
+    try {
+      const file = await api.finishFlatbedSession(flatbedSession.session_id, options.filename);
+      const pageSummary = file.totalPages ? `${file.totalPages} page(s) combined · ` : "";
+      setFlatbedSession(null);
+      if (file.contentType.includes("pdf")) {
+        setReviewPdf({ blob: file.blob, filename: file.filename });
+        setStatus({
+          ok: true,
+          text: `Ready to review ${file.filename} (${pageSummary}${(file.blob.size / 1024).toFixed(1)} KB). Reorder pages below or click Download PDF.`,
+        });
+      } else {
+        triggerBlobDownload(file.blob, file.filename);
+        setStatus({
+          ok: true,
+          text: `Downloaded ${file.filename} (${pageSummary}${(file.blob.size / 1024).toFixed(1)} KB)`,
+        });
+      }
+    } catch (error) {
+      setStatus({ ok: false, text: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setBusyPhase(null);
+    }
+  }
+
+  async function handleCancelFlatbedMulti() {
+    if (!flatbedSession) return;
+    setAutoCountdown(null);
+    const sid = flatbedSession.session_id;
+    setFlatbedSession(null);
+    setStatus({ ok: true, text: "Discarded cached flatbed pages." });
+    try {
+      await api.cancelFlatbedSession(sid);
+    } catch {
+      // Ignore already-expired session
+    }
+  }
 
   async function handleDownloadOddOnly() {
     if (!duplexSession) return;
@@ -348,13 +627,14 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
     setStatus(null);
     try {
       const file = await api.downloadDuplexOddOnly(duplexSession.session_id, options.filename);
-      triggerBlobDownload(file.blob, file.filename);
       const pageSummary = file.totalPages ? `${file.totalPages} front page(s) · ` : "";
       setDuplexSession(null);
       setMismatch(null);
+      sawAdfEmptyRef.current = isAdfEmpty(adfStateRef.current);
+      setReviewPdf({ blob: file.blob, filename: file.filename });
       setStatus({
         ok: true,
-        text: `Downloaded ${file.filename} (${pageSummary}${(file.blob.size / 1024).toFixed(1)} KB)`,
+        text: `Ready to review ${file.filename} (${pageSummary}${(file.blob.size / 1024).toFixed(1)} KB). Reorder pages below or click Download PDF.`,
       });
     } catch (error) {
       setStatus({ ok: false, text: error instanceof Error ? error.message : String(error) });
@@ -369,48 +649,109 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
     const sid = duplexSession.session_id;
     setDuplexSession(null);
     setMismatch(null);
+    sawAdfEmptyRef.current = isAdfEmpty(adfStateRef.current);
     setStatus({ ok: true, text: "Discarded cached Pass 1 pages." });
     try {
       await api.cancelDuplexScan(sid);
     } catch {
-      // Ignore already-expired session on discard
+      // Ignore already-expired session
     }
   }
 
-  async function handleStandardScan() {
-    setBusyPhase("scan");
-    setStatus(null);
-    let count = 0;
-    let totalBytes = 0;
-    let firstName = "";
-    let lastName = "";
-    try {
-      await api.runScan(options, (file) => {
-        count += 1;
-        totalBytes += file.blob.size;
-        if (!firstName) firstName = file.filename;
-        lastName = file.filename;
-        triggerBlobDownload(file.blob, file.filename);
-        if (file.contentType.startsWith("image/")) {
-          setPreviewMime(file.contentType);
-          setPreviewUrl(URL.createObjectURL(file.blob));
+  // Keep imperative trigger ref fresh for countdown intervals
+  useEffect(() => {
+    triggerAutoActionRef.current = (kind) => {
+      if (kind === "adfPass2") {
+        void handleCompleteDuplexPass2();
+      } else if (kind === "adfStart") {
+        if (duplexMode) {
+          void handleStartDuplexPass1();
+        } else {
+          void handleStandardScan();
         }
-        setStatus({
-          ok: true,
-          text:
-            count === 1
-              ? `Downloaded ${file.filename} (${(file.blob.size / 1024).toFixed(1)} KB)`
-              : `Downloaded ${count} files (${firstName} … ${lastName}, ${(totalBytes / 1024).toFixed(1)} KB)`,
-        });
-      });
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      const prefix = count > 0 ? `Downloaded ${count} page(s) before error: ` : "";
-      setStatus({ ok: false, text: `${prefix}${msg}` });
-    } finally {
-      setBusyPhase(null);
+      } else if (kind === "flatbedNext") {
+        void handleAddFlatbedPage();
+      }
+    };
+  }, [
+    duplexMode,
+    handleAddFlatbedPage,
+    handleCompleteDuplexPass2,
+    handleStandardScan,
+    handleStartDuplexPass1,
+  ]);
+
+  // Unified ADF auto-scan on paper insert (works for Pass 1 / Simplex AND Duplex Pass 2!)
+  useEffect(() => {
+    if (options.source !== "Feeder" || flatbedSession || busy || mismatch) {
+      if (autoCountdown && autoCountdown.kind !== "flatbedNext") {
+        setAutoCountdown(null);
+      }
+      return;
     }
-  }
+    if (adfEmpty) {
+      sawAdfEmptyRef.current = true;
+      adfAutoSuppressedRef.current = false;
+      setAutoCountdown((cur) => (cur && cur.kind !== "flatbedNext" ? null : cur));
+      return;
+    }
+    if (
+      !autoScanOnInsert ||
+      !adfLoaded ||
+      !sawAdfEmptyRef.current ||
+      adfAutoSuppressedRef.current
+    ) {
+      setAutoCountdown((cur) => (cur && cur.kind !== "flatbedNext" ? null : cur));
+      return;
+    }
+    const kind: "adfStart" | "adfPass2" = duplexSession ? "adfPass2" : "adfStart";
+    setAutoCountdown({ seconds: AUTO_SCAN_DELAY_SEC, kind });
+    const interval = window.setInterval(() => {
+      setAutoCountdown((prev) => {
+        if (!prev || prev.kind !== kind) return prev;
+        if (prev.seconds <= 1) {
+          window.clearInterval(interval);
+          triggerAutoActionRef.current(kind);
+          return null;
+        }
+        return { ...prev, seconds: prev.seconds - 1 };
+      });
+    }, 1000);
+    return () => window.clearInterval(interval);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adfEmpty, adfLoaded, autoScanOnInsert, busy, duplexSession, flatbedSession, mismatch, options.source]);
+
+  // Flatbed multi-page auto-scan on lid open -> lid close transition
+  useEffect(() => {
+    if (!flatbedSession || busy) {
+      if (autoCountdown?.kind === "flatbedNext") setAutoCountdown(null);
+      return;
+    }
+    if (scannerLidOpen) {
+      sawLidOpenRef.current = true;
+      lidAutoSuppressedRef.current = false;
+      setAutoCountdown((cur) => (cur?.kind === "flatbedNext" ? null : cur));
+      return;
+    }
+    if (!autoScanOnLidClose || !sawLidOpenRef.current || lidAutoSuppressedRef.current) {
+      setAutoCountdown((cur) => (cur?.kind === "flatbedNext" ? null : cur));
+      return;
+    }
+    setAutoCountdown({ seconds: AUTO_SCAN_DELAY_SEC, kind: "flatbedNext" });
+    const interval = window.setInterval(() => {
+      setAutoCountdown((prev) => {
+        if (!prev || prev.kind !== "flatbedNext") return prev;
+        if (prev.seconds <= 1) {
+          window.clearInterval(interval);
+          triggerAutoActionRef.current("flatbedNext");
+          return null;
+        }
+        return { ...prev, seconds: prev.seconds - 1 };
+      });
+    }, 1000);
+    return () => window.clearInterval(interval);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoScanOnLidClose, busy, flatbedSession, scannerLidOpen]);
 
   function handlePrimaryAction() {
     if (busy) return;
@@ -418,8 +759,16 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
       void handleCompleteDuplexPass2();
       return;
     }
+    if (flatbedSession) {
+      void handleFinishFlatbedMulti();
+      return;
+    }
     if (isDuplexActive) {
       void handleStartDuplexPass1();
+      return;
+    }
+    if (isFlatbedMultiActive) {
+      void handleStartFlatbedMulti();
       return;
     }
     void handleStandardScan();
@@ -458,8 +807,12 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
                       : "border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-600"
                   }`}
                 >
-                  <i className={`fa-solid ${src === "Platen" ? "fa-square" : "fa-layer-group"} text-sm mb-1.5`} />
-                  <div className="text-xs font-semibold">{src === "Platen" ? "Flatbed" : "ADF Feeder"}</div>
+                  <i
+                    className={`fa-solid ${src === "Platen" ? "fa-square" : "fa-layer-group"} text-sm mb-1.5`}
+                  />
+                  <div className="text-xs font-semibold">
+                    {src === "Platen" ? "Flatbed" : "ADF Feeder"}
+                  </div>
                   <div className="font-mono text-[10px] text-slate-500">
                     {src === "Platen" ? "Up to 1200 PPI" : `Up to 300 PPI · ${feederCapacity}p`}
                   </div>
@@ -498,12 +851,16 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
 
           {previewUrl && previewMime.startsWith("image/") && (
             <div className="rounded-xl border border-slate-800 bg-black overflow-hidden">
-              <img src={previewUrl} alt="Latest scan preview" className="w-full max-h-[240px] object-contain" />
+              <img
+                src={previewUrl}
+                alt="Latest scan preview"
+                className="w-full max-h-[240px] object-contain"
+              />
             </div>
           )}
         </div>
 
-        {/* Right: PPI, Color, Intent, Sliders, Edge Detection, Multi-page, Manual Duplex */}
+        {/* Right: Settings, Walk-Up Auto-Scan, Manual Duplex & Flatbed Multi-Page */}
         <div className="lg:col-span-8 space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
             <Field label="Resolution (PPI)">
@@ -567,7 +924,9 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
               <select
                 value={options.contentType}
                 disabled={settingsLocked}
-                onChange={(e) => patch("contentType", e.target.value as ScanJobOptions["contentType"])}
+                onChange={(e) =>
+                  patch("contentType", e.target.value as ScanJobOptions["contentType"])
+                }
                 className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 disabled:opacity-50"
               >
                 {activeCaps.content_types.map((c) => (
@@ -594,7 +953,12 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
                     }
                   }}
                   onBlur={() => {
-                    const clamped = clampDim(Number(widthDraft), 8, activeCaps.max_width, options.width);
+                    const clamped = clampDim(
+                      Number(widthDraft),
+                      8,
+                      activeCaps.max_width,
+                      options.width
+                    );
                     patch("width", clamped);
                     setWidthDraft(String(clamped));
                   }}
@@ -615,7 +979,12 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
                     }
                   }}
                   onBlur={() => {
-                    const clamped = clampDim(Number(heightDraft), 8, activeCaps.max_height, options.height);
+                    const clamped = clampDim(
+                      Number(heightDraft),
+                      8,
+                      activeCaps.max_height,
+                      options.height
+                    );
                     patch("height", clamped);
                     setHeightDraft(String(clamped));
                   }}
@@ -658,8 +1027,64 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
             )}
           </div>
 
-          {/* Toggles */}
-          <div className="flex flex-wrap gap-3">
+          {/* Mode & Automation Toggles (all persisted automatically) */}
+          <div className="flex flex-wrap gap-2.5">
+            {options.source === "Feeder" ? (
+              <>
+                <ToggleChip
+                  checked={duplexMode}
+                  disabled={settingsLocked}
+                  icon="fa-book-open"
+                  label={duplexMode ? "Double-Sided (Manual Duplex)" : "Single-Sided ADF"}
+                  accent="sky"
+                  onToggle={toggleDuplexMode}
+                />
+                <ToggleChip
+                  checked={autoScanOnInsert}
+                  disabled={busy}
+                  icon="fa-wand-magic-sparkles"
+                  label="Auto-Scan on Insert"
+                  accent="emerald"
+                  onToggle={() => {
+                    adfAutoSuppressedRef.current = false;
+                    setAutoScanOnInsert((v) => !v);
+                  }}
+                />
+                {!duplexMode && (
+                  <ToggleChip
+                    checked={options.multiPage}
+                    disabled={settingsLocked}
+                    icon="fa-copy"
+                    label={options.multiPage ? "Single Combined File" : "Separate File per Sheet"}
+                    onToggle={() => patch("multiPage", !options.multiPage)}
+                  />
+                )}
+              </>
+            ) : (
+              <>
+                <ToggleChip
+                  checked={flatbedMultiPage}
+                  disabled={settingsLocked}
+                  icon="fa-clone"
+                  label="Multi-Page Flatbed"
+                  accent="sky"
+                  onToggle={() => setFlatbedMultiPage((v) => !v)}
+                />
+                {flatbedMultiPage && (
+                  <ToggleChip
+                    checked={autoScanOnLidClose}
+                    disabled={busy}
+                    icon="fa-wand-magic-sparkles"
+                    label="Auto-Scan on Lid Close"
+                    accent="emerald"
+                    onToggle={() => {
+                      lidAutoSuppressedRef.current = false;
+                      setAutoScanOnLidClose((v) => !v);
+                    }}
+                  />
+                )}
+              </>
+            )}
             <ToggleChip
               checked={options.edgeDetection}
               disabled={settingsLocked}
@@ -667,50 +1092,115 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
               label="Edge Detection & Auto-Crop"
               onToggle={() => patch("edgeDetection", !options.edgeDetection)}
             />
-            {options.source === "Feeder" && (
-              <>
-                <ToggleChip
-                  checked={duplexMode}
-                  disabled={settingsLocked}
-                  icon="fa-book-open"
-                  label="Double-Sided (Manual Duplex)"
-                  accent="sky"
-                  onToggle={toggleDuplexMode}
-                />
-                {!duplexMode && (
-                  <ToggleChip
-                    checked={options.multiPage}
-                    disabled={settingsLocked}
-                    icon="fa-copy"
-                    label={options.multiPage ? "Combine ADF into Single File" : "Separate File per ADF Sheet"}
-                    onToggle={() => patch("multiPage", !options.multiPage)}
-                  />
-                )}
-              </>
-            )}
           </div>
 
-          {/* Pre-scan hint when Double-Sided is enabled before Pass 1 */}
-          {isDuplexActive && !duplexSession && (
-            <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-xs text-sky-200 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-start gap-2.5">
-                <i className="fa-solid fa-circle-info text-sky-400 mt-0.5 shrink-0" />
-                <div>
-                  <span className="font-semibold">Two-Pass ADF Duplex:</span> Pass 1 scans and caches
-                  all front sides (<span className="font-mono">1, 3, 5…</span>) until the feeder is
-                  empty, then pauses for you to reinsert the stack for back sides before combining into
-                  one ordered PDF.
+          {/* Walk-Up ADF Status & Pre-Scan Duplex Quick Options */}
+          {options.source === "Feeder" && !duplexSession && !flatbedSession && (
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 px-3.5 py-3 text-xs space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-slate-300">
+                  <span
+                    className={`h-2 w-2 rounded-full shrink-0 ${
+                      autoScanOnInsert
+                        ? adfLoaded
+                          ? "bg-emerald-400 animate-pulse"
+                          : "bg-sky-400 animate-pulse"
+                        : "bg-slate-600"
+                    }`}
+                  />
+                  <span>
+                    {autoScanOnInsert
+                      ? adfEmpty
+                        ? `Walk-up ready · Drop stack into ADF to start ${duplexMode ? "Double-Sided" : "Single-Sided"} scan`
+                        : adfLoaded
+                          ? sawAdfEmptyRef.current
+                            ? "Paper detected in ADF"
+                            : "Paper already in ADF · Click Scan or reinsert stack to auto-start"
+                          : `ADF ${adfCleanLabel}`
+                      : `Manual start · ${duplexMode ? "Two-pass double-sided PDF" : "Single-sided ADF scan"}`}
+                  </span>
                 </div>
+
+                {duplexMode && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setReverseEven((v) => !v)}
+                      className="rounded-lg border border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/20 px-2.5 py-1 font-mono text-[11px] text-sky-200 transition"
+                      title="Back-side feed order when reinserting the stack for Pass 2"
+                    >
+                      Backs: {reverseEven ? "Reverse (…,4,2)" : "Forward (2,4,…)"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setRotateEven180((v) => !v)}
+                      className={`rounded-lg border px-2.5 py-1 font-mono text-[11px] transition ${
+                        rotateEven180
+                          ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-300"
+                          : "border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200"
+                      }`}
+                      title="Rotate back pages 180° (use if flipping pages top-to-bottom)"
+                    >
+                      ↻180°: {rotateEven180 ? "ON" : "OFF"}
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}
 
-          {/* Active Pass 2 Waiting Card */}
+          {/* Auto-Scan Countdown Banner (shared across ADF Pass 1, ADF Pass 2, and Flatbed Lid Close) */}
+          {autoCountdown && (
+            <div className="rounded-xl border border-emerald-500/45 bg-emerald-500/15 px-3.5 py-2.5 text-xs text-emerald-200 flex flex-wrap items-center justify-between gap-2">
+              <span className="flex items-center gap-2">
+                <i className="fa-solid fa-stopwatch text-emerald-300" />
+                <span>
+                  {autoCountdown.kind === "adfPass2"
+                    ? "Paper reinserted — scanning Back Sides & building PDF in "
+                    : autoCountdown.kind === "flatbedNext"
+                      ? `Lid closed — scanning Page ${(flatbedSession?.page_count ?? 1) + 1} in `
+                      : `Paper detected — starting ${duplexMode ? "Pass 1 (Double-Sided)" : "ADF Scan"} in `}
+                  <strong className="font-mono">{autoCountdown.seconds}s</strong>…
+                </span>
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const kind = autoCountdown.kind;
+                    setAutoCountdown(null);
+                    triggerAutoActionRef.current(kind);
+                  }}
+                  className="rounded-lg bg-emerald-400 hover:bg-emerald-300 px-2.5 py-1 text-[11px] font-semibold text-slate-950 transition"
+                >
+                  Scan Now
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (autoCountdown.kind === "flatbedNext") {
+                      lidAutoSuppressedRef.current = true;
+                    } else {
+                      adfAutoSuppressedRef.current = true;
+                    }
+                    setAutoCountdown(null);
+                  }}
+                  className="rounded-lg border border-emerald-400/40 bg-slate-950/60 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-slate-950 transition"
+                >
+                  Pause
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Active Duplex Pass 2 Waiting Card */}
           {duplexSession && (
             <div className="rounded-2xl border border-sky-500/45 bg-sky-500/10 p-4 sm:p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5">
-                  <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-sky-500/20 text-sky-300">
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-sky-500/20 text-sky-300">
                     <i className="fa-solid fa-rotate" />
                   </span>
                   <div>
@@ -720,7 +1210,10 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
                     <p className="text-[11px] text-sky-200/80">
                       Pass 1 cached <span className="font-mono font-semibold">{oddCount}</span> odd{" "}
                       {oddCount === 1 ? "page" : "pages"} (
-                      <span className="font-mono">{formatPageList(duplexSession.odd_page_numbers)}</span>)
+                      <span className="font-mono">
+                        {formatPageList(duplexSession.odd_page_numbers)}
+                      </span>
+                      )
                     </p>
                   </div>
                 </div>
@@ -736,13 +1229,19 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
                 >
                   <span
                     className={`h-1.5 w-1.5 rounded-full ${
-                      adfLoaded ? "bg-emerald-400 animate-pulse" : adfEmpty ? "bg-amber-400" : "bg-slate-400"
+                      adfLoaded
+                        ? "bg-emerald-400 animate-pulse"
+                        : adfEmpty
+                          ? "bg-amber-400"
+                          : "bg-slate-400"
                     }`}
                   />
                   {adfLoaded
                     ? "ADF Paper Detected"
                     : adfEmpty
-                      ? "ADF Empty · Insert Stack"
+                      ? autoScanOnInsert
+                        ? "Insert Stack · Auto-Starts"
+                        : "ADF Empty · Insert Stack"
                       : `ADF: ${adfCleanLabel}`}
                 </span>
               </div>
@@ -758,7 +1257,7 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
                       <button
                         type="button"
                         disabled={busy}
-                        onClick={() => savePrefs({ reverseEven: true })}
+                        onClick={() => setReverseEven(true)}
                         className={`rounded-lg border px-2.5 py-1.5 text-left text-xs transition ${
                           reverseEven
                             ? "border-sky-500 bg-sky-500/20 text-sky-200 font-semibold"
@@ -775,7 +1274,7 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
                       <button
                         type="button"
                         disabled={busy}
-                        onClick={() => savePrefs({ reverseEven: false })}
+                        onClick={() => setReverseEven(false)}
                         className={`rounded-lg border px-2.5 py-1.5 text-left text-xs transition ${
                           !reverseEven
                             ? "border-sky-500 bg-sky-500/20 text-sky-200 font-semibold"
@@ -798,14 +1297,12 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
                     oddCount === 1 ? "sm:col-span-2" : ""
                   }`}
                 >
-                  <div className="text-[11px] font-medium text-slate-400">
-                    Back-Side Options
-                  </div>
+                  <div className="text-[11px] font-medium text-slate-400">Back-Side Options</div>
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => savePrefs({ rotateEven180: !rotateEven180 })}
+                      onClick={() => setRotateEven180((v) => !v)}
                       className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
                         rotateEven180
                           ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
@@ -822,19 +1319,20 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
                       type="button"
                       disabled={busy}
                       onClick={() => {
-                        autoSuppressedRef.current = false;
-                        savePrefs({ autoContinue: !autoContinue });
+                        adfAutoSuppressedRef.current = false;
+                        setAutoScanOnInsert((v) => !v);
                       }}
                       className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
-                        autoContinue
+                        autoScanOnInsert
                           ? "border-sky-500/50 bg-sky-500/15 text-sky-200"
                           : "border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200"
                       }`}
-                      title="Automatically start Pass 2 after paper is reinserted into the ADF"
                     >
                       <i className="fa-solid fa-wand-magic-sparkles text-[11px]" />
-                      <span>Auto-Start on Reinsert</span>
-                      <span className="font-mono text-[10px]">{autoContinue ? "ON" : "OFF"}</span>
+                      <span>Auto-Scan on Insert</span>
+                      <span className="font-mono text-[10px]">
+                        {autoScanOnInsert ? "ON" : "OFF"}
+                      </span>
                     </button>
                   </div>
                 </div>
@@ -843,11 +1341,15 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
               {/* Exact page assembly preview */}
               <div className="rounded-xl border border-slate-800/80 bg-slate-950/70 px-3 py-2 font-mono text-[11px] text-slate-300 flex flex-wrap items-center gap-x-3 gap-y-1">
                 <span>
-                  Pass 1: <strong className="text-emerald-300">[{formatPageList(duplexSession.odd_page_numbers)}]</strong>
+                  Pass 1:{" "}
+                  <strong className="text-emerald-300">
+                    [{formatPageList(duplexSession.odd_page_numbers)}]
+                  </strong>
                 </span>
                 <span className="text-slate-600">+</span>
                 <span>
-                  Pass 2: <strong className="text-sky-300">[{formatPageList(expectedEvenPages)}]</strong>
+                  Pass 2:{" "}
+                  <strong className="text-sky-300">[{formatPageList(expectedEvenPages)}]</strong>
                   {rotateEven180 ? " (↻180°)" : ""}
                 </span>
                 <span className="text-slate-600">→</span>
@@ -856,26 +1358,6 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
                 </span>
               </div>
 
-              {/* Auto-start countdown banner */}
-              {autoCountdown !== null && (
-                <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2 text-xs text-emerald-200 flex items-center justify-between gap-2">
-                  <span>
-                    <i className="fa-solid fa-stopwatch mr-1.5" />
-                    Paper detected — starting Pass 2 in <strong className="font-mono">{autoCountdown}s</strong>…
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      autoSuppressedRef.current = true;
-                      setAutoCountdown(null);
-                    }}
-                    className="rounded-lg border border-emerald-400/40 bg-slate-950/60 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-slate-950"
-                  >
-                    Pause
-                  </button>
-                </div>
-              )}
-
               {/* Page-count mismatch recovery banner */}
               {mismatch && (
                 <div className="rounded-xl border border-amber-500/45 bg-amber-500/10 p-3 text-xs text-amber-200 space-y-2.5">
@@ -883,9 +1365,9 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
                     <i className="fa-solid fa-triangle-exclamation text-amber-400 mt-0.5 shrink-0" />
                     <span>
                       <strong>Page count mismatch:</strong> Pass 1 cached{" "}
-                      <span className="font-mono">{mismatch.oddCount}</span> front page(s), while Pass 2
-                      scanned <span className="font-mono">{mismatch.evenCount}</span> back page(s). Pass 1
-                      is still safely cached.
+                      <span className="font-mono">{mismatch.oddCount}</span> front page(s), while
+                      Pass 2 scanned <span className="font-mono">{mismatch.evenCount}</span> back
+                      page(s). Pass 1 is still safely cached.
                     </span>
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -938,6 +1420,85 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
             </div>
           )}
 
+          {/* Active Multi-Page Flatbed Session Card */}
+          {flatbedSession && (
+            <div className="rounded-2xl border border-sky-500/45 bg-sky-500/10 p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-sky-500/20 text-sky-300">
+                    <i className="fa-solid fa-clone" />
+                  </span>
+                  <div>
+                    <h3 className="font-display text-sm font-semibold text-white">
+                      Flatbed Multi-Page · {flatbedSession.page_count}{" "}
+                      {flatbedSession.page_count === 1 ? "Page" : "Pages"} Captured
+                    </h3>
+                    <p className="text-[11px] text-sky-200/80">
+                      {autoScanOnLidClose
+                        ? "Swap page & close scanner lid to auto-scan the next page, or click Scan Next Page."
+                        : "Swap the sheet on the glass and click Scan Next Page, or click Done to download."}
+                    </p>
+                  </div>
+                </div>
+
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[11px] font-medium ${
+                    scannerLidOpen
+                      ? "border-amber-500/45 bg-amber-500/15 text-amber-200"
+                      : "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      scannerLidOpen ? "bg-amber-400 animate-pulse" : "bg-emerald-400"
+                    }`}
+                  />
+                  {scannerLidOpen ? "Lid Open · Swap Sheet" : "Lid Closed · Ready"}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleAddFlatbedPage()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-sky-400/50 bg-sky-500/20 hover:bg-sky-500/30 disabled:opacity-40 px-3.5 py-2 text-xs font-semibold text-sky-100 transition"
+                >
+                  <i
+                    className={`fa-solid ${
+                      busyPhase === "flatbedNext" ? "fa-spinner fa-spin" : "fa-plus"
+                    }`}
+                  />
+                  <span>
+                    {busyPhase === "flatbedNext"
+                      ? `Scanning Page ${flatbedSession.page_count + 1}...`
+                      : `Scan Page ${flatbedSession.page_count + 1}`}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleUndoFlatbedPage()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950/80 hover:border-slate-500 disabled:opacity-40 px-3 py-2 text-xs text-slate-300 transition"
+                >
+                  <i className="fa-solid fa-rotate-left text-[11px]" />
+                  <span>Undo Last</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleCancelFlatbedMulti()}
+                  className="ml-auto inline-flex items-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-40 px-3 py-2 text-xs text-rose-300 transition"
+                >
+                  <i className="fa-solid fa-trash-can text-[11px]" />
+                  <span>Discard</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Filename & Primary Action Button */}
           <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-3">
             <label className="flex-1 flex flex-col gap-1.5 text-xs font-medium text-slate-400">
@@ -966,7 +1527,7 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
               onClick={handlePrimaryAction}
               disabled={busy}
               className={`inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-xl disabled:opacity-40 px-5 py-2.5 text-sm font-semibold text-slate-950 transition shrink-0 ${
-                duplexSession
+                duplexSession || flatbedSession
                   ? "bg-emerald-400 hover:bg-emerald-300"
                   : "bg-sky-500 hover:bg-sky-400"
               }`}
@@ -977,9 +1538,13 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
                     ? "fa-spinner fa-spin"
                     : duplexSession
                       ? "fa-file-pdf"
-                      : isDuplexActive
-                        ? "fa-layer-group"
-                        : "fa-bolt"
+                      : flatbedSession
+                        ? "fa-check"
+                        : isDuplexActive
+                          ? "fa-layer-group"
+                          : isFlatbedMultiActive
+                            ? "fa-clone"
+                            : "fa-bolt"
                 }`}
               />
               <span>
@@ -987,15 +1552,25 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
                   ? "Scanning Fronts (1, 3, 5…)..."
                   : busyPhase === "pass2"
                     ? "Scanning Backs & Merging PDF..."
-                    : busyPhase === "finalize"
-                      ? "Building Combined PDF..."
-                      : busy
-                        ? "Scanning..."
-                        : duplexSession
-                          ? "Scan Back Sides & Download PDF"
-                          : isDuplexActive
-                            ? "Scan Front Sides (Pass 1)"
-                            : "Scan & Download"}
+                    : busyPhase === "finalize" || busyPhase === "flatbedFinish"
+                      ? "Building Combined File..."
+                      : busyPhase === "flatbedStart"
+                        ? "Scanning Page 1..."
+                        : busyPhase === "flatbedNext"
+                          ? `Scanning Page ${(flatbedSession?.page_count ?? 1) + 1}...`
+                          : busy
+                            ? "Scanning..."
+                            : duplexSession
+                              ? "Scan Back Sides & Review PDF"
+                              : flatbedSession
+                                ? `Done · Review (${flatbedSession.page_count}p)`
+                                : isDuplexActive
+                                  ? "Scan Front Sides (Pass 1)"
+                                  : isFlatbedMultiActive
+                                    ? "Scan Page 1"
+                                    : options.docFormat === "application/pdf" && !separateAdf
+                                      ? "Scan & Preview PDF"
+                                      : "Scan & Download"}
               </span>
             </button>
           </div>
@@ -1025,7 +1600,9 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
                   >
                     <span className="font-mono text-slate-400">{job.job_uuid.slice(0, 8)}</span>
                     <span className="text-slate-300">{job.images_completed ?? 0} page(s)</span>
-                    <span className="text-slate-500 hidden sm:inline">{job.reason || job.state}</span>
+                    <span className="text-slate-500 hidden sm:inline">
+                      {job.reason || job.state}
+                    </span>
                     <span
                       className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
                         job.state === "Completed"
@@ -1042,6 +1619,24 @@ export function ScanStudioCard({ api, capabilities, adfState, recentJobs }: Scan
           )}
         </div>
       </div>
+
+      {/* Post-Scan Split-Screen PDF.js Preview & Page Organizer */}
+      {reviewPdf && (
+        <div ref={organizerRef} className="mt-6">
+          <ScanPdfOrganizer
+            api={api}
+            blob={reviewPdf.blob}
+            initialFilename={reviewPdf.filename}
+            onDownloadComplete={(dlName, sizeBytes, pageCount) => {
+              setStatus({
+                ok: true,
+                text: `Downloaded ${dlName} (${pageCount} page(s) · ${(sizeBytes / 1024).toFixed(1)} KB)`,
+              });
+            }}
+            onClose={() => setReviewPdf(null)}
+          />
+        </div>
+      )}
     </section>
   );
 }
@@ -1071,7 +1666,9 @@ function SliderField({
   onChange: (value: number) => void;
 }) {
   return (
-    <label className={`flex flex-col gap-1.5 text-xs text-slate-400 ${disabled ? "opacity-50" : ""}`}>
+    <label
+      className={`flex flex-col gap-1.5 text-xs text-slate-400 ${disabled ? "opacity-50" : ""}`}
+    >
       <div className="flex justify-between">
         <span>{label}</span>
         <span className="font-mono text-sky-300">{value}</span>
@@ -1148,24 +1745,90 @@ function clampDim(val: number, min: number, max: number, fallback: number): numb
   return Math.max(min, Math.min(max, Math.round(val)));
 }
 
-function readDuplexPrefs(): DuplexPrefs | null {
+function readScanPrefs(): PersistedScanPrefs | null {
   try {
-    const raw = window.localStorage.getItem(DUPLEX_PREFS_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<DuplexPrefs>;
-    return {
-      reverseEven: typeof parsed.reverseEven === "boolean" ? parsed.reverseEven : true,
-      rotateEven180: typeof parsed.rotateEven180 === "boolean" ? parsed.rotateEven180 : false,
-      autoContinue: typeof parsed.autoContinue === "boolean" ? parsed.autoContinue : false,
-    };
+    const raw = window.localStorage.getItem(SCAN_PREFS_KEY);
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<PersistedScanPrefs>;
+      return {
+        source: p.source === "Platen" || p.source === "Feeder" ? p.source : "Feeder",
+        colorMode:
+          p.colorMode === "RGB24" ||
+          p.colorMode === "Grayscale8" ||
+          p.colorMode === "BlackAndWhite1"
+            ? p.colorMode
+            : "RGB24",
+        dpi: typeof p.dpi === "number" && p.dpi >= 75 ? p.dpi : 300,
+        docFormat:
+          p.docFormat === "application/pdf" || p.docFormat === "image/jpeg"
+            ? p.docFormat
+            : "application/pdf",
+        intent:
+          p.intent === "Document" ||
+          p.intent === "Photo" ||
+          p.intent === "Preview" ||
+          p.intent === "TextAndGraphic"
+            ? p.intent
+            : "Document",
+        contentType:
+          p.contentType === "TextAndPhoto" || p.contentType === "Text" || p.contentType === "Photo"
+            ? p.contentType
+            : "TextAndPhoto",
+        brightness: typeof p.brightness === "number" ? p.brightness : 1000,
+        contrast: typeof p.contrast === "number" ? p.contrast : 1000,
+        threshold: typeof p.threshold === "number" ? p.threshold : 128,
+        width: typeof p.width === "number" && p.width >= 8 ? p.width : 2480,
+        height: typeof p.height === "number" && p.height >= 8 ? p.height : 3508,
+        edgeDetection: typeof p.edgeDetection === "boolean" ? p.edgeDetection : false,
+        multiPage: typeof p.multiPage === "boolean" ? p.multiPage : true,
+        duplexMode: typeof p.duplexMode === "boolean" ? p.duplexMode : false,
+        flatbedMultiPage: typeof p.flatbedMultiPage === "boolean" ? p.flatbedMultiPage : false,
+        autoScanOnInsert: typeof p.autoScanOnInsert === "boolean" ? p.autoScanOnInsert : true,
+        autoScanOnLidClose:
+          typeof p.autoScanOnLidClose === "boolean" ? p.autoScanOnLidClose : true,
+        reverseEven: typeof p.reverseEven === "boolean" ? p.reverseEven : true,
+        rotateEven180: typeof p.rotateEven180 === "boolean" ? p.rotateEven180 : false,
+      };
+    }
+    // Migrate previous duplex-only prefs if present
+    const legacy = window.localStorage.getItem(LEGACY_DUPLEX_PREFS_KEY);
+    if (legacy) {
+      const lp = JSON.parse(legacy) as {
+        reverseEven?: boolean;
+        rotateEven180?: boolean;
+        autoContinue?: boolean;
+      };
+      return {
+        source: "Feeder",
+        colorMode: "RGB24",
+        dpi: 300,
+        docFormat: "application/pdf",
+        intent: "Document",
+        contentType: "TextAndPhoto",
+        brightness: 1000,
+        contrast: 1000,
+        threshold: 128,
+        width: 2480,
+        height: 3508,
+        edgeDetection: false,
+        multiPage: true,
+        duplexMode: false,
+        flatbedMultiPage: false,
+        autoScanOnInsert: true,
+        autoScanOnLidClose: true,
+        reverseEven: typeof lp.reverseEven === "boolean" ? lp.reverseEven : true,
+        rotateEven180: typeof lp.rotateEven180 === "boolean" ? lp.rotateEven180 : false,
+      };
+    }
+    return null;
   } catch {
     return null;
   }
 }
 
-function writeDuplexPrefs(prefs: DuplexPrefs): void {
+function writeScanPrefs(prefs: PersistedScanPrefs): void {
   try {
-    window.localStorage.setItem(DUPLEX_PREFS_KEY, JSON.stringify(prefs));
+    window.localStorage.setItem(SCAN_PREFS_KEY, JSON.stringify(prefs));
   } catch {
     // Ignore storage quota or private-mode errors
   }

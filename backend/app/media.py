@@ -73,10 +73,72 @@ def assemble_duplex_pdf(
     """
     if not odd_pages:
         raise PrinterValidationError("Scanner returned zero front-side pages.")
-    ordered_even = list(reversed(even_pages)) if reverse_even else list(even_pages)
     if apply_edge_crop:
+        ordered_even = list(reversed(even_pages)) if reverse_even else list(even_pages)
         return _assemble_cropped_duplex_pdf(odd_pages, ordered_even, rotate_even_180)
-    return _assemble_pdf_duplex(odd_pages, ordered_even, rotate_even_180)
+    return _assemble_pdf_duplex(odd_pages, even_pages, reverse_even, rotate_even_180)
+
+
+def split_pdf_pages(chunks: list[bytes]) -> list[bytes]:
+    """Expand any multi-page PDF chunks (e.g. HP eSCL bundled ADF PDFs) into 1-page PDFs.
+
+    Hoare Triple:
+        {P}: chunks is a list of raw scanned page payloads (PDF or image bytes).
+        C:   Leave single-page PDFs and image payloads untouched; split multi-page PDFs
+             into individual standalone 1-page PDF byte buffers in original order.
+        {Q}: Returns list where each element corresponds to exactly one physical page.
+    """
+    expanded: list[bytes] = []
+    # Loop invariant: expanded contains 1-page payloads for all chunks processed so far.
+    for chunk in chunks:
+        if not chunk.startswith(b"%PDF"):
+            expanded.append(chunk)
+            continue
+        reader = PdfReader(io.BytesIO(chunk))
+        if len(reader.pages) <= 1:
+            expanded.append(chunk)
+            continue
+        for page in reader.pages:
+            writer = PdfWriter()
+            writer.add_page(page)
+            buf = io.BytesIO()
+            writer.write(buf)
+            expanded.append(buf.getvalue())
+    return expanded
+
+
+def reorganize_pdf(payload: bytes, operations: list[tuple[int, int]]) -> bytes:
+    """Reorder, filter, and losslessly rotate pages of a PDF document.
+
+    Hoare Triple:
+        {P}: payload is valid PDF bytes; operations is a non-empty list of (0-based page_index, rotation_deg).
+        C:   Validate indices and rotations in {0, 90, 180, 270}, assemble selected pages into a new PDF.
+        {Q}: Returns valid PDF bytes containing the reorganized pages in exact requested order.
+    """
+    if not payload or not payload.startswith(b"%PDF"):
+        raise PrinterValidationError("Input document must be a valid PDF.")
+    if not operations:
+        raise PrinterValidationError("At least one page must remain in the PDF.")
+    try:
+        reader = PdfReader(io.BytesIO(payload))
+    except Exception as exc:
+        raise PrinterValidationError(f"Unable to read PDF document: {exc}") from exc
+    total = len(reader.pages)
+    writer = PdfWriter()
+    # Loop invariant: writer holds all validated, oriented pages from prior entries in operations.
+    for page_index, rotation in operations:
+        if page_index < 0 or page_index >= total:
+            raise PrinterValidationError(
+                f"Page index {page_index + 1} out of bounds (1..{total})."
+            )
+        if rotation not in (0, 90, 180, 270):
+            raise PrinterValidationError("Page rotation must be one of 0, 90, 180, or 270 degrees.")
+        added = writer.add_page(reader.pages[page_index])
+        if rotation:
+            added.rotate(rotation)
+    buf = io.BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
 
 
 def _detect_mime(filename: str, mime_type: str, payload: bytes) -> str:
@@ -239,10 +301,15 @@ def _crop_and_orient_even(raw: bytes, rotate_180: bool) -> Image.Image:
 
 
 def _assemble_pdf_duplex(
-    odd_pages: list[bytes], ordered_even: list[bytes], rotate_even_180: bool
+    odd_pages: list[bytes],
+    even_pages: list[bytes],
+    reverse_even: bool,
+    rotate_even_180: bool,
 ) -> tuple[bytes, int]:
     odd_pdf_pages = _extract_pdf_pages(odd_pages, rotate_180=False)
-    even_pdf_pages = _extract_pdf_pages(ordered_even, rotate_180=rotate_even_180)
+    even_pdf_pages = _extract_pdf_pages(even_pages, rotate_180=rotate_even_180)
+    if reverse_even:
+        even_pdf_pages = list(reversed(even_pdf_pages))
     combined = _interleave_lists(odd_pdf_pages, even_pdf_pages)
     writer = PdfWriter()
     # Loop invariant: writer contains interleaved pages 1..i in reading order.

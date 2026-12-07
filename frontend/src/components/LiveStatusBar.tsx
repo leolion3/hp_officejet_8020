@@ -22,7 +22,7 @@ export function LiveStatusBar({
   const adfLabel = (live?.adf_state || "Unknown").replace(/^ScannerAdf/i, "");
 
   return (
-    <section className="mb-5 rounded-2xl border border-slate-800/90 bg-slate-900/70 px-4 py-3 shadow-lg">
+    <section className="mb-1 rounded-2xl border border-slate-800/90 bg-slate-900/70 px-3.5 py-2 sm:px-4 sm:py-2.5 shadow-lg">
       <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
         <div className="flex flex-wrap items-center gap-3 sm:gap-5">
           <div className="flex items-center gap-2 font-mono text-[11px] text-slate-400">

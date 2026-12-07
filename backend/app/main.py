@@ -21,18 +21,23 @@ from app.duplex_store import DuplexSessionStore
 from app.exceptions import (
     DuplexPageMismatchError,
     DuplexSessionNotFoundError,
+    FlatbedSessionNotFoundError,
     PrinterGatewayError,
     PrinterValidationError,
 )
+from app.flatbed_store import FlatbedSessionStore
 from app.gateway import HpPrinterGateway, PrinterGateway
 from pathlib import Path
 from app.ink_store import JsonVirtualInkStore
+from app.media import reorganize_pdf
 from app.schemas import (
     ConsumableItem,
     DashboardResponse,
     DeviceInfo,
     DuplexCompleteRequest,
     DuplexSessionInfo,
+    FlatbedFinishRequest,
+    FlatbedSessionInfo,
     HealthResponse,
     LiveStatusResponse,
     PrintJobOptions,
@@ -75,8 +80,9 @@ def _build_lifespan(settings: PrinterSettings):
         throttle = asyncio.Semaphore(settings.printer_max_concurrency)
         ink_store = JsonVirtualInkStore(Path(settings.data_dir) / "virtual_ink.json")
         duplex_store = DuplexSessionStore()
+        flatbed_store = FlatbedSessionStore()
         application.state.gateway = HpPrinterGateway(
-            settings, client, throttle, ink_store, duplex_store
+            settings, client, throttle, ink_store, duplex_store, flatbed_store
         )
         application.state.control_gateway = HpControlGateway(settings, client, throttle)
         try:
@@ -98,6 +104,10 @@ def _register_exception_handlers(application: FastAPI) -> None:
 
     @application.exception_handler(DuplexSessionNotFoundError)
     async def _handle_duplex_missing(_: Request, exc: DuplexSessionNotFoundError) -> JSONResponse:
+        return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+    @application.exception_handler(FlatbedSessionNotFoundError)
+    async def _handle_flatbed_missing(_: Request, exc: FlatbedSessionNotFoundError) -> JSONResponse:
         return JSONResponse(status_code=404, content={"detail": str(exc)})
 
     @application.exception_handler(DuplexPageMismatchError)
@@ -270,6 +280,93 @@ def _register_api_routes(application: FastAPI, settings: PrinterSettings) -> Non
         cancelled = await _resolve_gateway(request).cancel_duplex_scan(session_id)
         return {"cancelled": cancelled}
 
+    @application.get("/api/scan/flatbed/active", response_model=FlatbedSessionInfo | None)
+    async def get_active_flatbed_scan(request: Request) -> FlatbedSessionInfo | None:
+        return await _resolve_gateway(request).get_active_flatbed_session()
+
+    @application.post("/api/scan/flatbed/start", response_model=FlatbedSessionInfo)
+    async def start_flatbed_scan(
+        request: Request,
+        color_mode: str = Form("RGB24"),
+        dpi: int = Form(300),
+        doc_format: str = Form("application/pdf"),
+        intent: str = Form("Document"),
+        content_type: str = Form("TextAndPhoto"),
+        brightness: int = Form(1000),
+        contrast: int = Form(1000),
+        threshold: int = Form(128),
+        x_offset: int = Form(0),
+        y_offset: int = Form(0),
+        width: int = Form(2480),
+        height: int = Form(3508),
+        edge_detection: bool = Form(False),
+        filename: str = Form(""),
+    ) -> FlatbedSessionInfo:
+        options = ScanJobOptions(
+            source="Platen",
+            color_mode=color_mode,
+            dpi=dpi,
+            doc_format=doc_format,
+            intent=intent,
+            content_type=content_type,
+            brightness=brightness,
+            contrast=contrast,
+            threshold=threshold,
+            x_offset=x_offset,
+            y_offset=y_offset,
+            width=width,
+            height=height,
+            edge_detection=edge_detection,
+            multi_page=True,
+            filename=filename,
+        )
+        return await _resolve_gateway(request).start_flatbed_session(options)
+
+    @application.post("/api/scan/flatbed/{session_id}/next", response_model=FlatbedSessionInfo)
+    async def add_flatbed_page(request: Request, session_id: str) -> FlatbedSessionInfo:
+        return await _resolve_gateway(request).add_flatbed_page(session_id)
+
+    @application.delete("/api/scan/flatbed/{session_id}/last", response_model=FlatbedSessionInfo | None)
+    async def remove_last_flatbed_page(request: Request, session_id: str) -> FlatbedSessionInfo | None:
+        return await _resolve_gateway(request).remove_last_flatbed_page(session_id)
+
+    @application.post("/api/scan/flatbed/{session_id}/finish")
+    async def finish_flatbed_scan(
+        request: Request,
+        session_id: str,
+        payload: FlatbedFinishRequest,
+    ) -> Response:
+        data, mime, ext, resolved_name, total_pages = await _resolve_gateway(
+            request
+        ).finish_flatbed_session(session_id, payload)
+        headers = {
+            "Content-Disposition": _build_content_disposition(resolved_name, ext),
+            "X-Scan-Total-Pages": str(total_pages),
+        }
+        return Response(content=data, media_type=mime, headers=headers)
+
+    @application.delete("/api/scan/flatbed/{session_id}")
+    async def cancel_flatbed_scan(request: Request, session_id: str) -> dict[str, bool]:
+        cancelled = await _resolve_gateway(request).cancel_flatbed_session(session_id)
+        return {"cancelled": cancelled}
+
+    @application.post("/api/pdf/reorganize")
+    async def reorganize_scanned_pdf(
+        file: UploadFile = File(...),
+        operations: str = Form(...),
+        filename: str = Form(""),
+    ) -> Response:
+        payload = await file.read(settings.max_upload_bytes + 1)
+        if not payload or len(payload) > settings.max_upload_bytes:
+            raise PrinterValidationError("PDF must be non-empty and within configured size limit.")
+        parsed_ops = _parse_pdf_reorganize_ops(operations)
+        output = await asyncio.to_thread(reorganize_pdf, payload, parsed_ops)
+        headers = {
+            "Content-Disposition": _build_content_disposition(filename or file.filename or "scan", "pdf"),
+            "X-Scan-Total-Pages": str(len(parsed_ops)),
+        }
+        return Response(content=output, media_type="application/pdf", headers=headers)
+
     @application.post("/api/print", response_model=PrintJobResponse)
     async def trigger_print(
         request: Request,
@@ -323,7 +420,7 @@ async def _sse_status_generator(request: Request, gateway: PrinterGateway) -> As
     while not await request.is_disconnected():
         snapshot = await gateway.fetch_live_status()
         yield f"data: {snapshot.model_dump_json()}\n\n"
-        await asyncio.sleep(2.5)
+        await asyncio.sleep(1.5)
 
 
 def _resolve_gateway(request: Request) -> PrinterGateway:
@@ -420,5 +517,23 @@ def _sanitize_scan_stem(raw_name: str) -> str:
 def _to_ascii_stem(stem: str) -> str:
     ascii_only = "".join(ch if 32 <= ord(ch) < 127 and ch not in '";\\' else "_" for ch in stem)
     return ascii_only.strip(" ._") or "scan"
+
+
+def _parse_pdf_reorganize_ops(raw_json: str) -> list[tuple[int, int]]:
+    try:
+        items = json.loads(raw_json)
+    except json.JSONDecodeError as exc:
+        raise PrinterValidationError("Invalid JSON in operations payload.") from exc
+    if not isinstance(items, list) or not items:
+        raise PrinterValidationError("At least one page operation is required.")
+    ops: list[tuple[int, int]] = []
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("page_index"), int):
+            raise PrinterValidationError("Each operation must include an integer 'page_index'.")
+        raw_rot = item.get("rotation", 0)
+        if not isinstance(raw_rot, int):
+            raise PrinterValidationError("Page rotation must be an integer.")
+        ops.append((item["page_index"], raw_rot % 360))
+    return ops
 
 app = create_app()

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { PdfPreviewPane } from "@/components/PdfPreviewPane";
 import { PrintSheetVector } from "@/components/PrinterVectors";
 import type { PrinterApiClient } from "@/lib/printerApi";
 import type { PrintJobOptions } from "@/types/printer";
@@ -51,11 +52,36 @@ interface PrintDialogCardProps {
 export function PrintDialogCard({ api, duplexInstalled }: PrintDialogCardProps) {
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [file, setFile] = useState<File | null>(null);
+  const [pdfPageCount, setPdfPageCount] = useState<number | null>(null);
+  const [imagePreviewUrl, setImagePreviewUrl] = useState("");
   const [options, setOptions] = useState<PrintJobOptions>(DEFAULT_OPTIONS);
   const [copiesDraft, setCopiesDraft] = useState("1");
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const isPdfFile = Boolean(
+    file && (file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf"))
+  );
+  const isImageFile = Boolean(
+    file &&
+      !isPdfFile &&
+      (file.type.startsWith("image/") || /\.(jpe?g|png|webp|bmp|gif)$/i.test(file.name))
+  );
+
+  useEffect(() => {
+    if (!file || !isImageFile) {
+      setImagePreviewUrl("");
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    setImagePreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file, isImageFile]);
+
+  useEffect(() => {
+    if (!isPdfFile) setPdfPageCount(null);
+  }, [isPdfFile]);
 
   useEffect(() => {
     if (!duplexInstalled && options.sides !== "one-sided") {
@@ -109,8 +135,8 @@ export function PrintDialogCard({ api, duplexInstalled }: PrintDialogCardProps) 
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left: Dropzone + Live Sheet Preview */}
-        <div className="lg:col-span-4 flex flex-col gap-4">
+        {/* Left: Dropzone + Live PDF.js / Image / Sheet Preview */}
+        <div className="lg:col-span-5 flex flex-col gap-4 min-w-0">
           <div
             onClick={() => fileRef.current?.click()}
             onDragOver={(e) => {
@@ -119,7 +145,7 @@ export function PrintDialogCard({ api, duplexInstalled }: PrintDialogCardProps) 
             }}
             onDragLeave={() => setDragging(false)}
             onDrop={handleDrop}
-            className={`cursor-pointer overflow-hidden rounded-xl border-2 border-dashed p-5 text-center transition ${
+            className={`cursor-pointer overflow-hidden rounded-xl border-2 border-dashed p-4 text-center transition ${
               dragging
                 ? "border-sky-400 bg-sky-500/10"
                 : "border-slate-700 bg-slate-950/70 hover:border-sky-500/60"
@@ -132,12 +158,13 @@ export function PrintDialogCard({ api, duplexInstalled }: PrintDialogCardProps) 
               hidden
               onChange={(e) => setFile(e.target.files?.[0] ?? null)}
             />
-            <i className="fa-solid fa-cloud-arrow-up text-2xl text-sky-400 mb-2" />
+            <i className="fa-solid fa-cloud-arrow-up text-xl text-sky-400 mb-1.5" />
             {file ? (
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-white truncate" title={file.name}>{file.name}</p>
-                <p className="font-mono text-xs text-slate-400 mt-1">
-                  {(file.size / 1024).toFixed(1)} KB · Click to change
+                <p className="font-mono text-xs text-slate-400 mt-0.5">
+                  {(file.size / 1024).toFixed(1)} KB
+                  {pdfPageCount ? ` · ${pdfPageCount} page(s)` : ""} · Click to change
                 </p>
               </div>
             ) : (
@@ -148,20 +175,51 @@ export function PrintDialogCard({ api, duplexInstalled }: PrintDialogCardProps) 
             )}
           </div>
 
-          <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-4 flex flex-col items-center">
-            <span className="text-[10px] uppercase tracking-widest text-slate-500 mb-2">
-              Live Layout Preview
-            </span>
-            <PrintSheetVector options={options} />
-            <p className="mt-2 font-mono text-[11px] text-slate-400 text-center">
-              {options.copies}× · {options.orientation === 4 ? "Landscape" : "Portrait"} ·{" "}
-              {options.colorMode === "color" ? "Color" : "Mono"}
-            </p>
-          </div>
+          {file && isPdfFile ? (
+            <PdfPreviewPane
+              file={file}
+              title="PDF Print Preview"
+              monochrome={options.colorMode === "monochrome"}
+              pageRange={options.pageRange}
+              onPageCount={setPdfPageCount}
+            />
+          ) : file && isImageFile && imagePreviewUrl ? (
+            <div className="rounded-xl border border-slate-800 bg-slate-950/80 overflow-hidden">
+              <div className="flex items-center justify-between border-b border-slate-800 px-3 py-2 text-xs text-slate-300">
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  <i className="fa-solid fa-image text-sky-400" />
+                  Image Print Preview
+                </span>
+                <span className="font-mono text-[10px] text-slate-500">
+                  {options.colorMode === "monochrome" ? "Monochrome" : "Color"}
+                </span>
+              </div>
+              <div className="flex min-h-[220px] max-h-[380px] items-center justify-center bg-[#05070c] p-3">
+                <img
+                  src={imagePreviewUrl}
+                  alt={file.name}
+                  className={`max-h-[350px] max-w-full object-contain rounded-sm shadow-xl transition ${
+                    options.colorMode === "monochrome" ? "grayscale" : ""
+                  }`}
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-4 flex flex-col items-center">
+              <span className="text-[10px] uppercase tracking-widest text-slate-500 mb-2">
+                Live Layout Preview
+              </span>
+              <PrintSheetVector options={options} />
+              <p className="mt-2 font-mono text-[11px] text-slate-400 text-center">
+                {options.copies}× · {options.orientation === 4 ? "Landscape" : "Portrait"} ·{" "}
+                {options.colorMode === "color" ? "Color" : "Mono"}
+              </p>
+            </div>
+          )}
         </div>
 
         {/* Right: Full Print Formatting Controls */}
-        <div className="lg:col-span-8 space-y-4">
+        <div className="lg:col-span-7 space-y-4 min-w-0">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <Field label="Paper Size">
               <select
@@ -294,7 +352,13 @@ export function PrintDialogCard({ api, duplexInstalled }: PrintDialogCardProps) 
             </Field>
           </div>
 
-          <Field label="PDF Page Range (optional, e.g. 1-3,5)">
+          <Field
+            label={
+              pdfPageCount
+                ? `PDF Page Range (optional, 1–${pdfPageCount}, e.g. 1-3,5)`
+                : "PDF Page Range (optional, e.g. 1-3,5)"
+            }
+          >
             <input
               type="text"
               placeholder="All pages"
