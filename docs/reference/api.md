@@ -316,3 +316,17 @@ All write actions return `ActionResult`: `{"ok": true, "message": "...", "http_s
 | `POST /`, `/ipp`, `/ipp/`, `/ipp/print`, `/ipp/printer`, `/printers/{queue}` | Transparent binary IPP 2.0 proxy with gzip/deflate decompression, `printer-uri` & `job-uri` request rewriting, automatic HTTPS fallback if the printer enforces TLS (`HTTP 426`/`3xx`), and response URI rewriting (`printer-uri-supported`, `printer-icons`, `printer-strings-uri`, `job-uri`) back to the proxy host/port for macOS AirPrint & IPP Everywhere. |
 | `GET /ipp/{subpath}`, `/images/{subpath}`, `/webApps/{subpath}` | Proxies read-only printer driver assets (IPP localization `.strings` files and printer icons) referenced in rewritten IPP attributes. |
 | `GET`, `POST`, `DELETE /eSCL`, `/eSCL/{subpath}` | Transparent eSCL/AirScan proxy forwarding to `PRINTER_SCHEME://PRINTER_HOST:PRINTER_ESCL_PORT/eSCL/{subpath}` with relative `Location` normalization and XML host rewriting (`IconURI`). |
+
+---
+
+## DocForge Studio Integration (`/api/docforge/*`)
+
+Optional two-way bridge to a self-hosted **DocForge Studio** instance (`DOCFORGE_URL`, `DOCFORGE_API_KEY`, `DOCFORGE_PASSWORD`, or runtime-configured in **Network & FW**).
+
+| Method & Path | Auth | Description |
+| :--- | :---: | :--- |
+| `GET /api/docforge/status` | Open | Checks `{DOCFORGE_URL}/api/health` and returns reachability, edition, and capability flags (`direct_pdf_supported`, `scan_import_supported`). |
+| `PUT /api/docforge/config` | Admin Lock | Persists runtime DocForge URL and optional API key / password in `$DATA_DIR/docforge.json` and tests connectivity. |
+| `GET /api/docforge/workspace` | Open | Lists DocForge documents, projects, folders, tags, and categories for Print-from and Scan-to workflows. |
+| `GET /api/docforge/documents/{doc_id}/pdf` | Open | Fetches a DocForge document as `application/pdf` (uses `GET /api/documents/{id}/pdf` with automatic fallback to `POST /api/render`). |
+| `POST /api/docforge/upload-scan` | Open | `multipart/form-data` (`file`, `title`, `project_id`, `folder_id`, `category_id`, `tags`, `source`, `page_count`) uploading a scanned PDF/JPEG into DocForge via `POST /api/documents/import-scan`. |

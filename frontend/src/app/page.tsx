@@ -14,11 +14,14 @@ import { ScanStudioCard } from "@/components/ScanStudioCard";
 import { SystemDetailsPanel } from "@/components/SystemDetailsPanel";
 import { ADMIN_TABS, TAB_META, TopBar, type WorkspaceTab } from "@/components/TopBar";
 import { controlApi } from "@/lib/controlApi";
+import { demoControls, IS_DEMO_MODE } from "@/lib/demoApi";
 import { printerApi } from "@/lib/printerApi";
 import type { ControlSnapshot } from "@/types/control";
 import type {
   AdminAuthStatus,
   DashboardData,
+  DocForgeConfigPayload,
+  DocForgeStatus,
   LiveStatusData,
   QuietModePayload,
   VirtualInkCalibratePayload,
@@ -148,6 +151,9 @@ export default function HomePage() {
   const [dashboard, setDashboard] = useState<DashboardData>(INITIAL_DASHBOARD);
   const [controlSnapshot, setControlSnapshot] = useState<ControlSnapshot | null>(null);
   const [adminAuth, setAdminAuth] = useState<AdminAuthStatus>(INITIAL_ADMIN_AUTH);
+  const [docForgeStatus, setDocForgeStatus] = useState<DocForgeStatus | null>(null);
+  const [demoAdfLoaded, setDemoAdfLoaded] = useState(false);
+  const [demoLidOpen, setDemoLidOpen] = useState(false);
   const [liveStatus, setLiveStatus] = useState<LiveStatusData | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -171,16 +177,24 @@ export default function HomePage() {
       const isLockedOut = authStatus.lock_enabled && !authStatus.authenticated;
 
       const dashPromise = printerApi.getDashboard();
+      const dfPromise = printerApi.getDocForgeStatus().catch(() => null);
       const ctrlPromise = isLockedOut
         ? Promise.resolve<ControlSnapshot | null>(null)
         : controlApi.getSnapshot();
 
-      const [dashRes, ctrlRes] = await Promise.allSettled([dashPromise, ctrlPromise]);
+      const [dashRes, ctrlRes, dfRes] = await Promise.allSettled([
+        dashPromise,
+        ctrlPromise,
+        dfPromise,
+      ]);
       if (dashRes.status === "fulfilled") {
         setDashboard(dashRes.value);
       } else {
         const err = dashRes.reason;
         setFetchError(err instanceof Error ? err.message : String(err));
+      }
+      if (dfRes.status === "fulfilled") {
+        setDocForgeStatus(dfRes.value);
       }
       if (isLockedOut) {
         setControlSnapshot(null);
@@ -215,6 +229,12 @@ export default function HomePage() {
   async function handleToggleAdminLock(enabled: boolean) {
     const nextAuth = await printerApi.setAdminLock(enabled);
     setAdminAuth(nextAuth);
+  }
+
+  async function handleSaveDocForgeConfig(payload: DocForgeConfigPayload): Promise<DocForgeStatus> {
+    const nextStatus = await printerApi.updateDocForgeConfig(payload);
+    setDocForgeStatus(nextStatus);
+    return nextStatus;
   }
 
   useEffect(() => {
@@ -368,6 +388,8 @@ export default function HomePage() {
             api={controlApi}
             snapshot={controlSnapshot}
             adminAuth={adminAuth}
+            docForgeStatus={docForgeStatus}
+            onSaveDocForgeConfig={handleSaveDocForgeConfig}
             onToggleAdminLock={handleToggleAdminLock}
             onLockAdmin={handleLockAdmin}
             onRefresh={syncAll}
@@ -382,7 +404,13 @@ export default function HomePage() {
           <LoadingPane error={controlError} onRetry={syncAll} />
         );
       case "print":
-        return <PrintDialogCard api={printerApi} duplexInstalled={dashboard.device.duplex_installed} />;
+        return (
+          <PrintDialogCard
+            api={printerApi}
+            duplexInstalled={dashboard.device.duplex_installed}
+            docForgeStatus={docForgeStatus}
+          />
+        );
       case "scan":
         return (
           <ScanStudioCard
@@ -391,6 +419,7 @@ export default function HomePage() {
             adfState={liveStatus?.adf_state || dashboard.scanner.adf_state}
             scannerLidOpen={liveStatus?.scanner_lid_open ?? false}
             recentJobs={dashboard.scanner.recent_jobs}
+            docForgeStatus={docForgeStatus}
           />
         );
       case "connect":
@@ -408,6 +437,64 @@ export default function HomePage() {
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden">
+      {IS_DEMO_MODE && (
+        <div className="shrink-0 border-b border-sky-500/30 bg-sky-950/80 backdrop-blur-md">
+          <div className="mx-auto flex w-full max-w-[1720px] flex-wrap items-center justify-between gap-2 px-3 py-1.5 sm:px-6 text-[11px] text-sky-100">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="inline-flex items-center gap-1 rounded-md bg-sky-500/20 border border-sky-400/40 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-sky-200">
+                <i className="fa-solid fa-flask text-[9px]" />
+                Interactive Live Demo
+              </span>
+              <span className="text-sky-200/80 break-words">
+                Simulated HP OfficeJet Pro 8020 + DocForge · Try Print, Duplex Scan, Page Organizer &amp; Virtual Ink
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setDemoAdfLoaded(demoControls.toggleAdfPaper())}
+                className={`rounded-lg border px-2 py-0.5 font-mono text-[10px] transition ${
+                  (liveStatus?.adf_state || "").toLowerCase().includes("loaded") || demoAdfLoaded
+                    ? "border-emerald-400/60 bg-emerald-500/20 text-emerald-200"
+                    : "border-sky-400/35 bg-slate-950/60 text-sky-200 hover:border-sky-300"
+                }`}
+                title="Simulate placing or removing paper in the top ADF feeder (triggers Auto-Scan on Insert)"
+              >
+                ADF Paper:{" "}
+                {(liveStatus?.adf_state || "").toLowerCase().includes("loaded") ? "Loaded" : "Empty"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setDemoLidOpen(demoControls.toggleFlatbedLid())}
+                className={`rounded-lg border px-2 py-0.5 font-mono text-[10px] transition ${
+                  (liveStatus?.scanner_lid_open ?? demoLidOpen)
+                    ? "border-amber-400/60 bg-amber-500/20 text-amber-200"
+                    : "border-sky-400/35 bg-slate-950/60 text-sky-200 hover:border-sky-300"
+                }`}
+                title="Simulate opening or closing the flatbed scanner lid (triggers Multi-Page Flatbed auto-scan)"
+              >
+                Scanner Lid: {(liveStatus?.scanner_lid_open ?? demoLidOpen) ? "Open" : "Closed"}
+              </button>
+              <a
+                href="https://leolion3.github.io/hp_officejet_8020/"
+                className="rounded-lg border border-sky-400/35 bg-slate-950/60 hover:border-sky-300 px-2 py-0.5 font-medium text-sky-200 transition"
+              >
+                Docs
+              </a>
+              <a
+                href="https://github.com/leolion3/hp_officejet_8020"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="rounded-lg border border-sky-400/35 bg-slate-950/60 hover:border-sky-300 px-2 py-0.5 font-medium text-sky-200 transition"
+              >
+                GitHub
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Pinned Top Chrome */}
       <div className="shrink-0 mx-auto w-full max-w-[1720px] px-3 pt-2.5 sm:px-6 sm:pt-4">
         <TopBar

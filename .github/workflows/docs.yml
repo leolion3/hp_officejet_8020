@@ -1,4 +1,4 @@
-name: Deploy Documentation
+name: Deploy Documentation & Live Demo
 
 on:
   push:
@@ -6,6 +6,7 @@ on:
     paths:
       - "docs/**"
       - "mkdocs.yml"
+      - "frontend/**"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
 
@@ -30,6 +31,29 @@ jobs:
 
       - name: Build MkDocs site
         run: uvx --with mkdocs-material mkdocs build --strict
+
+      - name: Setup Node.js for Static Live Demo
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm install --no-audit --no-fund
+
+      - name: Build static Live Demo bundle
+        working-directory: frontend
+        env:
+          NEXT_PUBLIC_DEMO_MODE: "true"
+          NEXT_PUBLIC_BASE_PATH: "/hp_officejet_8020/demo"
+        run: npm run build
+
+      - name: Stage Live Demo into GitHub Pages site/demo
+        run: |
+          rm -rf site/demo
+          mkdir -p site/demo
+          cp -R frontend/out/. site/demo/
+          touch site/.nojekyll
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

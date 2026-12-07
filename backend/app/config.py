@@ -13,7 +13,7 @@ class PrinterSettings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    printer_host: str = Field(default="192.168.4.217")
+    printer_host: str = Field(default="192.0.2.50")
     printer_scheme: Literal["http", "https"] = Field(default="https")
     printer_port: int = Field(default=443, ge=1, le=65535)
     printer_escl_port: int = Field(default=443, ge=1, le=65535)
@@ -24,6 +24,10 @@ class PrinterSettings(BaseSettings):
     printer_auth_mode: Literal["auto", "basic", "digest"] = Field(default="auto")
     admin_lock_enabled: bool = Field(default=False)
     public_ipp_port: int = Field(default=631, ge=1, le=65535)
+    docforge_url: str = Field(default="")
+    docforge_api_key: SecretStr | None = Field(default=None)
+    docforge_password: SecretStr | None = Field(default=None)
+    docforge_verify_tls: bool = Field(default=False)
     printer_verify_tls: bool = Field(default=False)
     printer_ca_bundle: str | None = Field(default=None)
     printer_max_concurrency: int = Field(default=2, ge=1, le=16)

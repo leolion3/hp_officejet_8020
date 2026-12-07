@@ -37,8 +37,20 @@ Most setups work out of the box with the defaults below.
 | `PRINT_TIMEOUT_SEC` | `45.0` | Timeout (seconds) for sending print jobs. |
 | `SCAN_TIMEOUT_SEC` | `150.0` | Timeout (seconds) for acquiring scanned pages. |
 | `MAX_UPLOAD_BYTES` | `52428800` | Maximum upload size in bytes for printing and PDF reorganization (`50 MB` default). |
-| `DATA_DIR` | `/app/data` | Persistent folder storing `virtual_ink.json` calibration baselines (mount the `hp_data` volume here). |
+| `DATA_DIR` | `/app/data` | Persistent folder storing `virtual_ink.json`, `dismissed_alerts.json`, `admin_lock.json`, and `docforge.json` (mount the `hp_data` volume here). |
+| `PUBLIC_IPP_PORT` | `631` | Public IPP/eSCL host port advertised in **Connect OS** and rewritten IPP responses (automatically wired from `IPP_PORT` in Docker Compose and `deploy.sh`). |
 | `LOG_LEVEL` | `INFO` | Backend JSON log level (`DEBUG`, `INFO`, `WARNING`, `ERROR`). |
+
+### Optional DocForge Integration (`hp-webui-api`)
+
+Connect an independent self-hosted **[DocForge Studio](https://isratech.software/products)** ([Live Demo](https://docforge.isratech.software)) instance for direct Print-from-DocForge and Scan-to-DocForge workflows. These can also be configured at runtime under **Network & FW**.
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `DOCFORGE_URL` | *(empty)* | Base URL of your local DocForge instance (e.g., `http://192.168.1.50:3000`). Leave blank to hide DocForge buttons. |
+| `DOCFORGE_API_KEY` | *(none)* | Optional API key (`Authorization: Bearer` / `X-API-Key`) for authenticated DocForge instances. |
+| `DOCFORGE_PASSWORD` | *(none)* | Optional DocForge login password (used automatically to negotiate a session cookie if `DOCFORGE_API_KEY` is unset). |
+| `DOCFORGE_VERIFY_TLS` | `false` | Verify TLS certificates when `DOCFORGE_URL` uses `https://`. |
 
 ### Frontend & TLS (`hp-webui-nginx`)
 

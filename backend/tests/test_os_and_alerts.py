@@ -34,7 +34,7 @@ from app.ipp import (
 from app.main import create_app
 
 
-def _build_mock_hp_ipp_response(printer_host: str = "192.168.4.217") -> bytes:
+def _build_mock_hp_ipp_response(printer_host: str = "192.0.2.50") -> bytes:
     """Build a realistic HP OfficeJet Pro 8020 Get-Printer-Attributes IPP 2.0 response."""
     op_group = b"".join(
         [
@@ -81,10 +81,10 @@ def _build_mock_hp_ipp_response(printer_host: str = "192.168.4.217") -> bytes:
 
 class IppRewriterUnitTests(unittest.TestCase):
     def test_rewrite_response_uris_replaces_printer_ip_everywhere(self) -> None:
-        raw = _build_mock_hp_ipp_response("192.168.4.217")
+        raw = _build_mock_hp_ipp_response("192.0.2.50")
         rewritten = rewrite_ipp_response_uris(
             raw,
-            printer_host="192.168.4.217",
+            printer_host="192.0.2.50",
             public_ipp_netloc="nas.local:6310",
             public_ipps_netloc="nas.local",
             public_http_scheme="http",
@@ -116,15 +116,15 @@ class IppRewriterUnitTests(unittest.TestCase):
             ]
         )
         frame = b"\x02\x00\x00\x09\x00\x00\x00\x01" + bytes([_TAG_OPERATION]) + attrs + bytes([_TAG_END])
-        rewritten = rewrite_ipp_printer_uri(frame, "http://192.168.4.217:631/ipp/print")
-        self.assertIn(b"ipp://192.168.4.217:631/ipp/print/job-42", rewritten)
+        rewritten = rewrite_ipp_printer_uri(frame, "http://192.0.2.50:631/ipp/print")
+        self.assertIn(b"ipp://192.0.2.50:631/ipp/print/job-42", rewritten)
         self.assertNotIn(b"nas.local", rewritten)
 
 
 class OsProxyAndDismissedAlertsApiTests(unittest.TestCase):
     def _build_client(self, data_dir: str, force_https_on_ipp: bool = False) -> tuple[TestClient, list[tuple[str, str]]]:
         seen: list[tuple[str, str]] = []
-        ipp_resp = _build_mock_hp_ipp_response("192.168.4.217")
+        ipp_resp = _build_mock_hp_ipp_response("192.0.2.50")
 
         def handler(request: httpx.Request) -> httpx.Response:
             seen.append((request.method, str(request.url)))
@@ -133,7 +133,7 @@ class OsProxyAndDismissedAlertsApiTests(unittest.TestCase):
                 if force_https_on_ipp and request.url.scheme == "http":
                     return httpx.Response(426, text="Upgrade Required")
                 # Verify incoming printer-uri was rewritten to upstream printer
-                self.assertIn(b"192.168.4.217", request.content)
+                self.assertIn(b"192.0.2.50", request.content)
                 return httpx.Response(200, content=ipp_resp, headers={"Content-Type": "application/ipp"})
             if path == "/ipp/strings/en.strings":
                 return httpx.Response(200, text='"media-type.stationery" = "Plain Paper";\n', headers={"Content-Type": "text/plain"})
@@ -145,7 +145,7 @@ class OsProxyAndDismissedAlertsApiTests(unittest.TestCase):
                     '<scan:ScannerCapabilities xmlns:scan="http://schemas.hp.com/imaging/escl/2011/05/03" '
                     'xmlns:pwg="http://www.pwg.org/schemas/2010/12/sm">'
                     "<pwg:Version>2.63</pwg:Version>"
-                    "<pwg:IconURI>http://192.168.4.217/images/printer.png</pwg:IconURI>"
+                    "<pwg:IconURI>http://192.0.2.50/images/printer.png</pwg:IconURI>"
                     "</scan:ScannerCapabilities>"
                 )
                 return httpx.Response(200, text=xml, headers={"Content-Type": "text/xml"})
@@ -168,7 +168,7 @@ class OsProxyAndDismissedAlertsApiTests(unittest.TestCase):
             return httpx.Response(200, text="<root/>", headers={"Content-Type": "text/xml"})
 
         settings = PrinterSettings(
-            printer_host="192.168.4.217",
+            printer_host="192.0.2.50",
             printer_password="secret",
             admin_lock_enabled=True,
             public_ipp_port=6310,
@@ -244,7 +244,7 @@ class OsProxyAndDismissedAlertsApiTests(unittest.TestCase):
                 self.assertIn("ipp://ha.local:6310/ipp/print", caps["printer_uris"])
                 self.assertEqual(caps["strings_uri"], "http://ha.local:6310/ipp/strings/en.strings")
                 # Confirmed fallback hit HTTPS after HTTP 426
-                self.assertTrue(any(u.startswith("https://192.168.4.217") and u.endswith("/ipp/print") for _, u in seen))
+                self.assertTrue(any(u.startswith("https://192.0.2.50") and u.endswith("/ipp/print") for _, u in seen))
 
                 # Bare "/" and "/ipp" and "/printers/HP" all proxy IPP cleanly
                 for path in ("/", "/ipp", "/printers/HP_OfficeJet"):
@@ -271,7 +271,7 @@ class OsProxyAndDismissedAlertsApiTests(unittest.TestCase):
                 )
                 self.assertEqual(e_res.status_code, 200)
                 self.assertIn("http://ha.local:6310/images/printer.png", e_res.text)
-                self.assertNotIn("192.168.4.217", e_res.text)
+                self.assertNotIn("192.0.2.50", e_res.text)
 
                 # Live OS diagnostics endpoint works unauthenticated
                 d_res = client.get(

@@ -2,8 +2,12 @@
 
 [![CI/CD Pipeline](https://github.com/leolion3/hp_officejet_8020/actions/workflows/ci.yml/badge.svg?branch=main&v=2)](https://github.com/leolion3/hp_officejet_8020/actions/workflows/ci.yml)
 [![Docker Multi-Arch](https://img.shields.io/badge/platforms-amd64%20%7C%20arm64-blue)](https://github.com/leolion3/hp_officejet_8020/pkgs/container/hp_officejet_8020%2Fbackend)
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-0ea5e9)](https://leolion3.github.io/hp_officejet_8020/demo/)
+[![Documentation](https://img.shields.io/badge/Docs-MkDocs-38bdf8)](https://leolion3.github.io/hp_officejet_8020/)
 
-A self-hosted, cloud-free replacement for HP's Embedded Web Server (EWS) and HP Smart software, engineered for the **HP OfficeJet Pro 8020 series** (tested on SKU 8024, firmware `MALBECPP1N001.2530A.00`, and compatible with other HP LEDM / eSCL / IPP 2.0 printers).
+An independent, self-hosted, cloud-free local control UI and open-standards print/scan gateway designed for compatibility with the **HP OfficeJet Pro 8020 series** (tested on SKU 8024, firmware `MALBECPP1N001.2530A.00`, and compatible with other LEDM / eSCL / IPP 2.0 network printers).
+
+> **Try it in your browser:** Launch the **[Interactive Live Demo](https://leolion3.github.io/hp_officejet_8020/demo/)** or read the full **[User Guide & API Docs](https://leolion3.github.io/hp_officejet_8020/)**.
 
 Runs as a two-container Docker stack (stateless async FastAPI + Next.js static export behind Nginx with automatic HTTPS) and doubles as a **transparent IPP 2.0 & eSCL network proxy** so macOS, Windows, Linux, Android, and iOS devices can print and scan through this server across subnets without HP drivers or cloud accounts.
 
@@ -290,3 +294,19 @@ On first boot, `hp-webui-nginx` generates `/etc/nginx/certs/fullchain.pem` and `
 * **Dashboard returns `HTTP 401` / `403`:** Verify `PRINTER_USERNAME` and `PRINTER_PASSWORD` in `.env`. Check backend logs with `docker logs --tail 50 hp-webui-api`.
 * **Printer unreachable (`printer_reachable: false`):** Verify with `curl -sk https://localhost/api/health/ready`. If your printer has HTTPS disabled in EWS, set `PRINTER_SCHEME=http`, `PRINTER_PORT=80`, and `PRINTER_ESCL_PORT=80` in `.env`.
 * **Browser certificate warning:** Expected for the auto-generated self-signed LAN certificate. Either accept the warning once or import the cert from the `hp_certs` volume (`docker cp hp-webui-nginx:/etc/nginx/certs/fullchain.pem ./hp-webui.crt`) into your OS trust store.
+
+---
+
+## Companion Document Workflow: DocForge Studio
+
+Want a private, self-hosted workspace to **create, template, and organize** the documents you print and scan? This gateway includes optional two-way integration with **[DocForge Studio](https://isratech.software/products)** ([Interactive Live Demo](https://docforge.isratech.software)) by **IsraTech**:
+
+- **Print from DocForge:** Browse your DocForge invoices, DIN 5008 letters, contracts, and templates directly inside the **Print** tab and send them to your printer over standard IPP 2.0.
+- **Scan to DocForge:** After reviewing, rotating, or reordering pages in **Scan Studio**, upload the finished PDF directly into a DocForge project, folder, category, and tag set over your local network.
+- Configure via `DOCFORGE_URL` in `.env` or under **Network & FW → DocForge Studio Integration**. See [DOCFORGE_API_SPEC.md](DOCFORGE_API_SPEC.md) for the exact DocForge API endpoints.
+
+---
+
+## Independence & Trademark Notice
+
+This open-source utility and **[DocForge Studio](https://isratech.software/products)** are independent software projects developed by **IsraTech** and are **not affiliated with, endorsed by, sponsored by, or developed in partnership with HP Inc.** All printer/scanner communication relies on open industry standards (IPP 2.0 / RFC 8010–8011, eSCL / Mopria AirScan) and local-network endpoints exposed on user-owned hardware. *HP* and *OfficeJet* are registered trademarks of HP Inc., referenced strictly for nominative hardware-compatibility identification.

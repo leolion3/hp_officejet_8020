@@ -315,6 +315,68 @@ export interface AdminAuthStatus {
   username_hint: string;
 }
 
+export interface DocForgeStatus {
+  configured: boolean;
+  reachable: boolean;
+  url: string;
+  edition: string;
+  demo_mode: boolean;
+  scan_import_supported: boolean;
+  direct_pdf_supported: boolean;
+  has_api_key: boolean;
+  has_password: boolean;
+  error: string;
+}
+
+export interface DocForgeConfigPayload {
+  url: string;
+  api_key?: string | null;
+  password?: string | null;
+  clear_credentials?: boolean;
+}
+
+export interface DocForgeDocumentItem {
+  id: string;
+  title: string;
+  doc_type: string;
+  tags: string[];
+  folder_id: string | null;
+  project_id: string | null;
+  category_id: string | null;
+  favorite: boolean;
+  pinned: boolean;
+  updated_at: string;
+}
+
+export interface DocForgeWorkspace {
+  url: string;
+  documents: DocForgeDocumentItem[];
+  projects: Array<{ id: string; name: string; color: string; status: string }>;
+  folders: Array<{ id: string; name: string; parent_id: string | null; project_id: string | null }>;
+  tags: Array<{ id: string; name: string; color: string }>;
+  categories: Array<{ id: string; name: string; color: string }>;
+}
+
+export interface DocForgeUploadPayload {
+  blob: Blob;
+  filename: string;
+  title: string;
+  projectId?: string;
+  folderId?: string;
+  categoryId?: string;
+  tags?: string[];
+  source?: string;
+  pageCount?: number;
+}
+
+export interface DocForgeUploadResult {
+  ok: boolean;
+  document_id: string;
+  title: string;
+  open_url: string;
+  message: string;
+}
+
 export interface ScanJobOptions {
   source: "Platen" | "Feeder";
   colorMode: "RGB24" | "Grayscale8" | "BlackAndWhite1";

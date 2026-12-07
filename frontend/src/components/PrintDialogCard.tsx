@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { DocForgePicker } from "@/components/DocForgePicker";
 import { PdfPreviewPane } from "@/components/PdfPreviewPane";
 import { PrintSheetVector } from "@/components/PrinterVectors";
 import type { PrinterApiClient } from "@/lib/printerApi";
-import type { PrintJobOptions } from "@/types/printer";
+import type { DocForgeStatus, PrintJobOptions } from "@/types/printer";
 
 const MEDIA_SIZES = [
   { label: "A4 (210 × 297 mm)", value: "iso_a4_210x297mm" },
@@ -47,11 +48,14 @@ const DEFAULT_OPTIONS: PrintJobOptions = {
 interface PrintDialogCardProps {
   api: PrinterApiClient;
   duplexInstalled: boolean;
+  docForgeStatus?: DocForgeStatus | null;
 }
 
-export function PrintDialogCard({ api, duplexInstalled }: PrintDialogCardProps) {
+export function PrintDialogCard({ api, duplexInstalled, docForgeStatus }: PrintDialogCardProps) {
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [file, setFile] = useState<File | null>(null);
+  const [fileOrigin, setFileOrigin] = useState("");
+  const [showDocForge, setShowDocForge] = useState(false);
   const [pdfPageCount, setPdfPageCount] = useState<number | null>(null);
   const [imagePreviewUrl, setImagePreviewUrl] = useState("");
   const [options, setOptions] = useState<PrintJobOptions>(DEFAULT_OPTIONS);
@@ -99,6 +103,7 @@ export function PrintDialogCard({ api, duplexInstalled }: PrintDialogCardProps) 
     const dropped = event.dataTransfer.files?.[0];
     if (dropped) {
       setFile(dropped);
+      setFileOrigin("");
       setStatus(null);
     }
   }
@@ -156,15 +161,19 @@ export function PrintDialogCard({ api, duplexInstalled }: PrintDialogCardProps) 
               type="file"
               accept=".pdf,.jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff"
               hidden
-              onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+              onChange={(e) => {
+                setFile(e.target.files?.[0] ?? null);
+                setFileOrigin("");
+              }}
             />
             <i className="fa-solid fa-cloud-arrow-up text-xl text-sky-400 mb-1.5" />
             {file ? (
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-white break-words">{file.name}</p>
-                <p className="font-mono text-xs text-slate-400 mt-0.5">
+                <p className="font-mono text-xs text-slate-400 mt-0.5 break-words">
                   {(file.size / 1024).toFixed(1)} KB
-                  {pdfPageCount ? ` · ${pdfPageCount} page(s)` : ""} · Click to change
+                  {pdfPageCount ? ` · ${pdfPageCount} page(s)` : ""}
+                  {fileOrigin ? ` · ${fileOrigin}` : ""} · Click to change
                 </p>
               </div>
             ) : (
@@ -174,6 +183,41 @@ export function PrintDialogCard({ api, duplexInstalled }: PrintDialogCardProps) 
               </div>
             )}
           </div>
+
+          {docForgeStatus?.configured && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowDocForge((prev) => !prev)}
+                className={`inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                  showDocForge
+                    ? "border-indigo-400 bg-indigo-500/20 text-indigo-100"
+                    : "border-indigo-500/40 bg-indigo-500/10 text-indigo-200 hover:bg-indigo-500/20"
+                }`}
+              >
+                <i className="fa-solid fa-file-signature text-indigo-400" />
+                <span>{showDocForge ? "Hide DocForge Browser" : "Print from DocForge"}</span>
+                {!docForgeStatus.reachable && (
+                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
+                    Offline
+                  </span>
+                )}
+              </button>
+            </div>
+          )}
+
+          {showDocForge && docForgeStatus?.configured && (
+            <DocForgePicker
+              api={api}
+              status={docForgeStatus}
+              onSelectFile={(nextFile, sourceLabel) => {
+                setFile(nextFile);
+                setFileOrigin(sourceLabel);
+                setStatus(null);
+              }}
+              onClose={() => setShowDocForge(false)}
+            />
+          )}
 
           {file && isPdfFile ? (
             <PdfPreviewPane

@@ -5,6 +5,7 @@ import { ScanBedVector } from "@/components/PrinterVectors";
 import { ScanPdfOrganizer } from "@/components/ScanPdfOrganizer";
 import { DuplexMismatchError, type PrinterApiClient } from "@/lib/printerApi";
 import type {
+  DocForgeStatus,
   DuplexSessionInfo,
   FlatbedSessionInfo,
   ScanJobInfo,
@@ -68,6 +69,7 @@ interface ScanStudioCardProps {
   adfState: string;
   scannerLidOpen: boolean;
   recentJobs: ScanJobInfo[];
+  docForgeStatus?: DocForgeStatus | null;
 }
 
 export function ScanStudioCard({
@@ -76,6 +78,7 @@ export function ScanStudioCard({
   adfState,
   scannerLidOpen,
   recentJobs,
+  docForgeStatus,
 }: ScanStudioCardProps) {
   const [options, setOptions] = useState<ScanJobOptions>({
     source: capabilities.adf ? "Feeder" : "Platen",
@@ -1627,6 +1630,8 @@ export function ScanStudioCard({
             api={api}
             blob={reviewPdf.blob}
             initialFilename={reviewPdf.filename}
+            docForgeStatus={docForgeStatus}
+            scanSource={options.source === "Feeder" ? (duplexMode ? "adf-duplex" : "adf") : "flatbed"}
             onDownloadComplete={(dlName, sizeBytes, pageCount) => {
               setStatus({
                 ok: true,

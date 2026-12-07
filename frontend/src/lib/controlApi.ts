@@ -1,3 +1,4 @@
+import { demoControlApi, IS_DEMO_MODE } from "@/lib/demoApi";
 import type {
   ActionResult,
   CdmTelemetryData,
@@ -120,4 +121,6 @@ export class HttpControlApiClient implements ControlApiClient {
   }
 }
 
-export const controlApi: ControlApiClient = new HttpControlApiClient("/api/control");
+export const controlApi: ControlApiClient = IS_DEMO_MODE
+  ? demoControlApi
+  : new HttpControlApiClient("/api/control");

@@ -19,7 +19,8 @@ async function getPdfJs() {
   if (!pdfjsModulePromise) {
     pdfjsModulePromise = import("pdfjs-dist").then((mod) => {
       if (typeof window !== "undefined") {
-        mod.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.js";
+        const basePath = (process.env.NEXT_PUBLIC_BASE_PATH || "").replace(/\/+$/, "");
+        mod.GlobalWorkerOptions.workerSrc = `${basePath}/pdf.worker.min.js`;
       }
       return mod;
     });

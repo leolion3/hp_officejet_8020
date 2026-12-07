@@ -8,8 +8,9 @@ import {
   renderPdfThumbnailDataUrl,
   type PdfZoomMode,
 } from "@/lib/pdfjs";
+import { DocForgeSavePanel } from "@/components/DocForgeSaveModal";
 import type { PrinterApiClient } from "@/lib/printerApi";
-import type { PdfPageOperation } from "@/types/printer";
+import type { DocForgeStatus, PdfPageOperation } from "@/types/printer";
 
 interface OrganizerPage {
   uid: string;
@@ -21,6 +22,8 @@ interface ScanPdfOrganizerProps {
   api: PrinterApiClient;
   blob: Blob;
   initialFilename: string;
+  docForgeStatus?: DocForgeStatus | null;
+  scanSource?: string;
   onDownloadComplete: (filename: string, sizeBytes: number, pageCount: number) => void;
   onClose: () => void;
 }
@@ -29,6 +32,8 @@ export function ScanPdfOrganizer({
   api,
   blob,
   initialFilename,
+  docForgeStatus,
+  scanSource = "scanner",
   onDownloadComplete,
   onClose,
 }: ScanPdfOrganizerProps) {
@@ -47,6 +52,7 @@ export function ScanPdfOrganizer({
   const [filename, setFilename] = useState(() => initialFilename.replace(/\.pdf$/i, ""));
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [showDocForgeSave, setShowDocForgeSave] = useState(false);
   const [error, setError] = useState("");
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -254,24 +260,31 @@ export function ScanPdfOrganizer({
     setSelectedUid(restored[0]?.uid ?? "");
   }
 
+  async function buildFinalPdf(): Promise<{ blob: Blob; filename: string; pageCount: number }> {
+    const safeStem = filename.trim().replace(/\.pdf$/i, "") || "scan";
+    if (!isModified) {
+      return { blob, filename: `${safeStem}.pdf`, pageCount: pages.length };
+    }
+    const ops: PdfPageOperation[] = pages.map((p) => ({
+      page_index: p.originalIndex,
+      rotation: p.rotation,
+    }));
+    const result = await api.reorganizePdf(blob, ops, safeStem);
+    return {
+      blob: result.blob,
+      filename: result.filename,
+      pageCount: result.totalPages ?? pages.length,
+    };
+  }
+
   async function handleDownload() {
     if (pages.length === 0 || saving) return;
     setSaving(true);
     setError("");
-    const safeStem = filename.trim().replace(/\.pdf$/i, "") || "scan";
     try {
-      if (!isModified) {
-        triggerBlobDownload(blob, `${safeStem}.pdf`);
-        onDownloadComplete(`${safeStem}.pdf`, blob.size, pages.length);
-        return;
-      }
-      const ops: PdfPageOperation[] = pages.map((p) => ({
-        page_index: p.originalIndex,
-        rotation: p.rotation,
-      }));
-      const result = await api.reorganizePdf(blob, ops, safeStem);
-      triggerBlobDownload(result.blob, result.filename);
-      onDownloadComplete(result.filename, result.blob.size, result.totalPages ?? pages.length);
+      const built = await buildFinalPdf();
+      triggerBlobDownload(built.blob, built.filename);
+      onDownloadComplete(built.filename, built.blob.size, built.pageCount);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -620,22 +633,47 @@ export function ScanPdfOrganizer({
           </div>
         </label>
 
-        <button
-          type="button"
-          disabled={saving || pages.length === 0}
-          onClick={() => void handleDownload()}
-          className="inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:opacity-40 px-5 py-2.5 text-sm font-semibold text-slate-950 transition shrink-0"
-        >
-          <i className={`fa-solid ${saving ? "fa-spinner fa-spin" : "fa-download"}`} />
-          <span>
-            {saving
-              ? "Applying Changes..."
-              : isModified
-                ? `Save & Download PDF (${pages.length}p)`
-                : `Download PDF (${pages.length}p)`}
-          </span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {docForgeStatus?.configured && (
+            <button
+              type="button"
+              disabled={saving || pages.length === 0}
+              onClick={() => setShowDocForgeSave((prev) => !prev)}
+              className="inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-xl border border-indigo-500/50 bg-indigo-500/15 hover:bg-indigo-500/25 disabled:opacity-40 px-4 py-2.5 text-sm font-semibold text-indigo-100 transition shrink-0"
+            >
+              <i className="fa-solid fa-file-export text-indigo-300" />
+              <span>Save to DocForge</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            disabled={saving || pages.length === 0}
+            onClick={() => void handleDownload()}
+            className="inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:opacity-40 px-5 py-2.5 text-sm font-semibold text-slate-950 transition shrink-0"
+          >
+            <i className={`fa-solid ${saving ? "fa-spinner fa-spin" : "fa-download"}`} />
+            <span>
+              {saving
+                ? "Applying Changes..."
+                : isModified
+                  ? `Save & Download PDF (${pages.length}p)`
+                  : `Download PDF (${pages.length}p)`}
+            </span>
+          </button>
+        </div>
       </div>
+
+      {showDocForgeSave && docForgeStatus?.configured && (
+        <DocForgeSavePanel
+          api={api}
+          defaultTitle={filename.trim() || "Scanned Document"}
+          pageCount={pages.length}
+          source={scanSource}
+          onBuildFinalBlob={buildFinalPdf}
+          onClose={() => setShowDocForgeSave(false)}
+        />
+      )}
 
       {error && (
         <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2 font-mono text-xs text-rose-300 break-words">

@@ -67,6 +67,7 @@ markdown_extensions:
 
 nav:
   - Welcome: index.md
+  - Live Demo: https://leolion3.github.io/hp_officejet_8020/demo/
   - Everyday Guide:
     - Using the Web App: guides/web-ui.md
     - Connecting Your Devices: guides/os-setup.md

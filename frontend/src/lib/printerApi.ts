@@ -1,8 +1,14 @@
+import { demoPrinterApi, IS_DEMO_MODE } from "@/lib/demoApi";
 import type {
   AdminAuthStatus,
   DashboardData,
   DeviceInfo,
   DismissedAlertsState,
+  DocForgeConfigPayload,
+  DocForgeStatus,
+  DocForgeUploadPayload,
+  DocForgeUploadResult,
+  DocForgeWorkspace,
   DuplexCompleteOptions,
   DuplexSessionInfo,
   FlatbedSessionInfo,
@@ -86,6 +92,11 @@ export interface PrinterApiClient {
   dismissAlert(kind: "category" | "alert", key: string): Promise<DismissedAlertsState>;
   restoreAlerts(kind?: "category" | "alert", key?: string): Promise<DismissedAlertsState>;
   diagnoseOsIntegration(): Promise<OsDiagnosticsData>;
+  getDocForgeStatus(): Promise<DocForgeStatus>;
+  updateDocForgeConfig(payload: DocForgeConfigPayload): Promise<DocForgeStatus>;
+  getDocForgeWorkspace(): Promise<DocForgeWorkspace>;
+  fetchDocForgePdf(docId: string, fallbackTitle?: string): Promise<File>;
+  uploadScanToDocForge(payload: DocForgeUploadPayload): Promise<DocForgeUploadResult>;
 }
 
 export class HttpPrinterApiClient implements PrinterApiClient {
@@ -863,6 +874,59 @@ export class HttpPrinterApiClient implements PrinterApiClient {
     const response = await fetch(`${this.apiPrefix}/os/diagnostics`, { cache: "no-store" });
     return this.parseJsonOrThrow<OsDiagnosticsData>(response);
   }
+
+  async getDocForgeStatus(): Promise<DocForgeStatus> {
+    const response = await fetch(`${this.apiPrefix}/docforge/status`, { cache: "no-store" });
+    return this.parseJsonOrThrow<DocForgeStatus>(response);
+  }
+
+  async updateDocForgeConfig(payload: DocForgeConfigPayload): Promise<DocForgeStatus> {
+    const response = await fetch(`${this.apiPrefix}/docforge/config`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    return this.parseJsonOrThrow<DocForgeStatus>(response);
+  }
+
+  async getDocForgeWorkspace(): Promise<DocForgeWorkspace> {
+    const response = await fetch(`${this.apiPrefix}/docforge/workspace`, { cache: "no-store" });
+    return this.parseJsonOrThrow<DocForgeWorkspace>(response);
+  }
+
+  async fetchDocForgePdf(docId: string, fallbackTitle?: string): Promise<File> {
+    const encoded = encodeURIComponent(docId);
+    const response = await fetch(`${this.apiPrefix}/docforge/documents/${encoded}/pdf`, {
+      cache: "no-store",
+    });
+    await this.assertOk(response);
+    const blob = await response.blob();
+    const filename = this.parseDownloadFilename(
+      response.headers.get("content-disposition"),
+      fallbackTitle || docId,
+      "pdf"
+    );
+    return new File([blob], filename, { type: "application/pdf" });
+  }
+
+  async uploadScanToDocForge(payload: DocForgeUploadPayload): Promise<DocForgeUploadResult> {
+    const form = new FormData();
+    form.append("file", payload.blob, payload.filename || "scan.pdf");
+    form.append("title", payload.title);
+    if (payload.projectId) form.append("project_id", payload.projectId);
+    if (payload.folderId) form.append("folder_id", payload.folderId);
+    if (payload.categoryId) form.append("category_id", payload.categoryId);
+    form.append("tags", JSON.stringify(payload.tags ?? []));
+    if (payload.source) form.append("source", payload.source);
+    if (payload.pageCount !== undefined) form.append("page_count", String(payload.pageCount));
+    const response = await fetch(`${this.apiPrefix}/docforge/upload-scan`, {
+      method: "POST",
+      body: form,
+    });
+    return this.parseJsonOrThrow<DocForgeUploadResult>(response);
+  }
 }
 
-export const printerApi: PrinterApiClient = new HttpPrinterApiClient("/api");
+export const printerApi: PrinterApiClient = IS_DEMO_MODE
+  ? demoPrinterApi
+  : new HttpPrinterApiClient("/api");

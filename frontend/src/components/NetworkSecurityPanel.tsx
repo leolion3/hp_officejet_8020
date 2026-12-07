@@ -3,12 +3,18 @@
 import { useEffect, useState } from "react";
 import type { ControlApiClient } from "@/lib/controlApi";
 import type { ControlSnapshot, FirmwareControlInfo, NetAppsConfig } from "@/types/control";
-import type { AdminAuthStatus } from "@/types/printer";
+import type {
+  AdminAuthStatus,
+  DocForgeConfigPayload,
+  DocForgeStatus,
+} from "@/types/printer";
 
 interface NetworkSecurityPanelProps {
   api: ControlApiClient;
   snapshot: ControlSnapshot;
   adminAuth: AdminAuthStatus;
+  docForgeStatus: DocForgeStatus | null;
+  onSaveDocForgeConfig: (payload: DocForgeConfigPayload) => Promise<DocForgeStatus>;
   onToggleAdminLock: (enabled: boolean) => Promise<void>;
   onLockAdmin: () => Promise<void>;
   onRefresh: () => Promise<void>;
@@ -34,6 +40,8 @@ export function NetworkSecurityPanel({
   api,
   snapshot,
   adminAuth,
+  docForgeStatus,
+  onSaveDocForgeConfig,
   onToggleAdminLock,
   onLockAdmin,
   onRefresh,
@@ -44,6 +52,16 @@ export function NetworkSecurityPanel({
   const [dirtyFw, setDirtyFw] = useState(false);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<{ ok: boolean; text: string } | null>(null);
+  const [dfUrl, setDfUrl] = useState(docForgeStatus?.url || "");
+  const [dfApiKey, setDfApiKey] = useState("");
+  const [dfPassword, setDfPassword] = useState("");
+  const [dfUrlDirty, setDfUrlDirty] = useState(false);
+
+  useEffect(() => {
+    if (!dfUrlDirty && docForgeStatus?.url !== undefined) {
+      setDfUrl(docForgeStatus.url);
+    }
+  }, [docForgeStatus?.url, dfUrlDirty]);
 
   useEffect(() => {
     if (!dirtyNet) setNet(snapshot.net_apps);
@@ -135,6 +153,162 @@ export function NetworkSecurityPanel({
             >
               <i className="fa-solid fa-right-from-bracket text-[11px]" />
               <span>Lock Now</span>
+            </button>
+          )}
+        </div>
+      </section>
+
+      {/* DocForge Studio Integration */}
+      <section className="rounded-2xl border border-slate-800 bg-slate-900/75 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1 space-y-1">
+            <h2 className="font-display text-sm font-semibold uppercase tracking-wider text-slate-200 flex items-center gap-2">
+              <i className="fa-solid fa-file-signature text-indigo-400" />
+              DocForge Studio Integration
+            </h2>
+            <p className="text-xs text-slate-400 break-words">
+              Connect an independent self-hosted{" "}
+              <a
+                href="https://isratech.software/products"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold text-indigo-300 hover:text-indigo-200 underline decoration-indigo-500/40 underline-offset-2"
+              >
+                DocForge Studio
+              </a>{" "}
+              instance by IsraTech (
+              <a
+                href="https://docforge.isratech.software"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-sky-300 hover:text-sky-200 underline decoration-sky-500/40 underline-offset-2"
+              >
+                try live demo
+              </a>
+              ) to load DocForge PDFs directly into the Print Dialog and file finished scans straight into
+              DocForge projects &amp; folders over your local network.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <span
+              className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] ${
+                docForgeStatus?.reachable
+                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                  : docForgeStatus?.configured
+                    ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
+                    : "border-slate-700 bg-slate-950 text-slate-400"
+              }`}
+            >
+              {docForgeStatus?.reachable
+                ? `Connected${docForgeStatus.edition ? ` (${docForgeStatus.edition})` : ""}`
+                : docForgeStatus?.configured
+                  ? "Configured · Unreachable"
+                  : "Not Configured"}
+            </span>
+            {docForgeStatus?.reachable && (
+              <span
+                className={`rounded-full border px-2.5 py-0.5 font-mono text-[10px] ${
+                  docForgeStatus.scan_import_supported
+                    ? "border-indigo-500/40 bg-indigo-500/10 text-indigo-200"
+                    : "border-slate-700 bg-slate-950 text-slate-400"
+                }`}
+              >
+                {docForgeStatus.scan_import_supported ? "Print + Scan Import" : "Print Ready"}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          <label className="flex flex-col gap-1 text-slate-400">
+            <span>DocForge URL</span>
+            <input
+              type="text"
+              value={dfUrl}
+              placeholder="http://192.168.1.50:3000"
+              onChange={(e) => {
+                setDfUrlDirty(true);
+                setDfUrl(e.target.value);
+              }}
+              className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:border-indigo-400 focus:outline-none"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-slate-400">
+            <span>
+              API Key {docForgeStatus?.has_api_key ? "(configured)" : "(optional)"}
+            </span>
+            <input
+              type="password"
+              value={dfApiKey}
+              placeholder={docForgeStatus?.has_api_key ? "Leave blank to keep existing" : "DOCFORGE_API_KEY"}
+              onChange={(e) => setDfApiKey(e.target.value)}
+              className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:border-indigo-400 focus:outline-none"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-slate-400">
+            <span>
+              DocForge Password {docForgeStatus?.has_password ? "(configured)" : "(optional)"}
+            </span>
+            <input
+              type="password"
+              value={dfPassword}
+              placeholder={docForgeStatus?.has_password ? "Leave blank to keep existing" : "DOCFORGE_PASSWORD"}
+              onChange={(e) => setDfPassword(e.target.value)}
+              className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:border-indigo-400 focus:outline-none"
+            />
+          </label>
+        </div>
+
+        {docForgeStatus?.error && (
+          <p className="font-mono text-[11px] text-amber-300 break-words">{docForgeStatus.error}</p>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              void runSave(async () => {
+                const updated = await onSaveDocForgeConfig({
+                  url: dfUrl.trim(),
+                  ...(dfApiKey.trim() ? { api_key: dfApiKey.trim() } : {}),
+                  ...(dfPassword.trim() ? { password: dfPassword.trim() } : {}),
+                });
+                setDfUrlDirty(false);
+                setDfApiKey("");
+                setDfPassword("");
+                return {
+                  message: updated.reachable
+                    ? `Connected to DocForge at ${updated.url}.`
+                    : updated.configured
+                      ? updated.error || `Saved ${updated.url} (currently unreachable).`
+                      : "DocForge integration cleared.",
+                };
+              })
+            }
+            className="inline-flex items-center gap-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 disabled:opacity-40 px-4 py-2 text-xs font-semibold text-white transition"
+          >
+            <i className="fa-solid fa-plug" />
+            <span>Save &amp; Test DocForge</span>
+          </button>
+
+          {docForgeStatus?.configured && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                void runSave(async () => {
+                  await onSaveDocForgeConfig({ url: "", clear_credentials: true });
+                  setDfUrl("");
+                  setDfUrlDirty(false);
+                  setDfApiKey("");
+                  setDfPassword("");
+                  return { message: "Disconnected DocForge integration." };
+                })
+              }
+              className="rounded-xl border border-slate-700 bg-slate-950 hover:border-rose-500/40 px-3 py-2 text-xs text-slate-300 hover:text-rose-300 transition"
+            >
+              Disconnect
             </button>
           )}
         </div>

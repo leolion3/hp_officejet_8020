@@ -108,4 +108,26 @@ That cartridge now shows an **`EST ~XX%`** gauge and remaining mL that counts do
 
 ---
 
+## Print from & Scan to DocForge
+
+Looking for an equally private, self-hosted place to **create, organize, and archive** the documents you print and scan? This web app includes an optional two-way bridge to **[DocForge](https://isratech.software/products)** ([try the DocForge Live Demo](https://docforge.isratech.software))—an independent, self-hosted document automation and PDF workspace by **IsraTech** for official DIN A4 letters, commercial invoices, contracts, postal envelopes, custom templates, and bookkeeping workbooks.
+
+### What You Can Do Once Connected
+
+1. **Print directly from DocForge:** Open the **Print** tab and click **Print from DocForge**. Search or filter your DocForge documents by project, click **Load PDF** to render the document straight into the live PDF.js print preview, adjust duplex/monochrome/page range, and print—no exporting or re-uploading files.
+2. **Scan directly into DocForge:** After finishing any single-sided, double-sided ADF, or multi-page flatbed scan, inspect and reorder pages in **Review & Organize**, then click **Save to DocForge**. Choose a DocForge **Project**, **Folder**, **Category**, and **Tags**, and file the final PDF straight into your workspace.
+
+### Connecting Your DocForge Instance
+
+- **In the Web App:** Open **Network & FW → DocForge Studio Integration**, enter your local DocForge URL (for example `http://192.168.1.50:3000`) plus an optional API key or password, and click **Save & Test DocForge**.
+- **Or via `.env`:** Set `DOCFORGE_URL` (and optionally `DOCFORGE_API_KEY` or `DOCFORGE_PASSWORD`) as listed in [Configuration](../getting-started/configuration.md).
+
+!!! tip "Try DocForge or Learn More"
+    Explore features and deployment options on the **[IsraTech Products Page](https://isratech.software/products)** or test-drive the interactive workspace right now at **[docforge.isratech.software](https://docforge.isratech.software)**.
+
+!!! note "Independent Software Integration"
+    DocForge is an independent self-hosted product by IsraTech that exchanges standard PDFs with this local IPP/eSCL print & scan gateway over your own network. Neither DocForge nor this utility is affiliated with or endorsed by HP Inc.
+
+---
+
 *Want to know how everything works under the hood or automate tasks with scripts? Check out the [Architecture & Protocols](../reference/architecture.md) and [API Reference](../reference/api.md).*

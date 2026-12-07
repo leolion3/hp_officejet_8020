@@ -19,6 +19,7 @@ from app.admin_auth import AdminLockManager, require_admin_access
 from app.alert_store import JsonDismissedAlertsStore
 from app.auth import HpAdaptiveAuth
 from app.config import PrinterSettings, load_settings
+from app.docforge import DocForgeClient
 from app.duplex_store import DuplexSessionStore
 from app.exceptions import (
     DuplexPageMismatchError,
@@ -42,6 +43,10 @@ from app.schemas import (
     DashboardResponse,
     DeviceInfo,
     DismissedAlertsState,
+    DocForgeConfigUpdateRequest,
+    DocForgeStatusResponse,
+    DocForgeUploadResponse,
+    DocForgeWorkspaceResponse,
     DuplexCompleteRequest,
     DuplexSessionInfo,
     FlatbedFinishRequest,
@@ -77,6 +82,9 @@ def create_app(settings: PrinterSettings | None = None) -> FastAPI:
     )
     application.state.admin_lock = AdminLockManager(
         resolved, Path(resolved.data_dir) / "admin_lock.json"
+    )
+    application.state.docforge = DocForgeClient(
+        resolved, Path(resolved.data_dir) / "docforge.json"
     )
     _register_exception_handlers(application)
     _register_api_routes(application, resolved)
@@ -244,6 +252,59 @@ def _register_api_routes(application: FastAPI, settings: PrinterSettings) -> Non
     async def diagnose_os_integration(request: Request) -> OsDiagnosticsResponse:
         public_host, public_scheme = _extract_public_origin(request)
         return await _resolve_gateway(request).diagnose_os_integration(public_host, public_scheme)
+
+    @application.get("/api/docforge/status", response_model=DocForgeStatusResponse)
+    async def get_docforge_status(request: Request) -> DocForgeStatusResponse:
+        return await _resolve_docforge(request).get_status()
+
+    @application.put(
+        "/api/docforge/config",
+        response_model=DocForgeStatusResponse,
+        dependencies=[Depends(require_admin_access)],
+    )
+    async def update_docforge_config(
+        request: Request, payload: DocForgeConfigUpdateRequest
+    ) -> DocForgeStatusResponse:
+        return await _resolve_docforge(request).update_config(payload)
+
+    @application.get("/api/docforge/workspace", response_model=DocForgeWorkspaceResponse)
+    async def get_docforge_workspace(request: Request) -> DocForgeWorkspaceResponse:
+        return await _resolve_docforge(request).list_workspace()
+
+    @application.get("/api/docforge/documents/{doc_id}/pdf")
+    async def get_docforge_document_pdf(request: Request, doc_id: str) -> Response:
+        pdf_bytes, stem = await _resolve_docforge(request).fetch_document_pdf(doc_id)
+        headers = {"Content-Disposition": _build_content_disposition(stem, "pdf")}
+        return Response(content=pdf_bytes, media_type="application/pdf", headers=headers)
+
+    @application.post("/api/docforge/upload-scan", response_model=DocForgeUploadResponse)
+    async def upload_scan_to_docforge(
+        request: Request,
+        file: UploadFile = File(...),
+        title: str = Form(""),
+        project_id: str = Form(""),
+        folder_id: str = Form(""),
+        category_id: str = Form(""),
+        tags: str = Form("[]"),
+        source: str = Form("scanner"),
+        page_count: int | None = Form(default=None),
+    ) -> DocForgeUploadResponse:
+        payload = await file.read(settings.max_upload_bytes + 1)
+        if not payload or len(payload) > settings.max_upload_bytes:
+            raise PrinterValidationError("Scan file must be non-empty and within configured size limit.")
+        parsed_tags = _parse_tag_list(tags)
+        return await _resolve_docforge(request).upload_scan(
+            payload=payload,
+            filename=file.filename or "scan.pdf",
+            content_type=file.content_type or "application/pdf",
+            title=title,
+            project_id=project_id.strip() or None,
+            folder_id=folder_id.strip() or None,
+            category_id=category_id.strip() or None,
+            tags=parsed_tags,
+            source=source.strip() or "scanner",
+            page_count=page_count,
+        )
 
     @application.get("/api/status/live", response_model=LiveStatusResponse)
     async def get_live_status(request: Request) -> LiveStatusResponse:
@@ -589,6 +650,23 @@ def _resolve_gateway(request: Request) -> PrinterGateway:
 
 def _resolve_admin_lock(request: Request) -> AdminLockManager:
     return request.app.state.admin_lock
+
+
+def _resolve_docforge(request: Request) -> DocForgeClient:
+    return request.app.state.docforge
+
+
+def _parse_tag_list(raw_tags: str) -> list[str]:
+    text = raw_tags.strip()
+    if not text:
+        return []
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, list):
+            return [str(t).strip() for t in parsed if str(t).strip()]
+    except json.JSONDecodeError:
+        pass
+    return [t.strip() for t in text.split(",") if t.strip()]
 
 
 def _create_http_client(settings: PrinterSettings) -> httpx.AsyncClient:

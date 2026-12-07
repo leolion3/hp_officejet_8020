@@ -437,3 +437,89 @@ class AdminLockUpdateRequest(BaseModel):
     """Payload to enable or disable optional admin-settings lockdown."""
 
     enabled: bool
+
+
+class DocForgeConfigUpdateRequest(BaseModel):
+    """Runtime update payload for connecting a self-hosted DocForge Studio instance."""
+
+    url: str = Field(default="", max_length=256)
+    api_key: str | None = Field(default=None, max_length=256)
+    password: str | None = Field(default=None, max_length=256)
+    clear_credentials: bool = False
+
+
+class DocForgeStatusResponse(BaseModel):
+    """Connection health and capability flags for the configured DocForge instance."""
+
+    configured: bool
+    reachable: bool
+    url: str = ""
+    edition: str = ""
+    demo_mode: bool = False
+    scan_import_supported: bool = False
+    direct_pdf_supported: bool = False
+    has_api_key: bool = False
+    has_password: bool = False
+    error: str = ""
+
+
+class DocForgeDocumentItem(BaseModel):
+    """Summary of a document stored in DocForge for print selection."""
+
+    id: str
+    title: str
+    doc_type: str = "standard"
+    tags: list[str] = Field(default_factory=list)
+    folder_id: str | None = None
+    project_id: str | None = None
+    category_id: str | None = None
+    favorite: bool = False
+    pinned: bool = False
+    updated_at: str = ""
+
+
+class DocForgeProjectItem(BaseModel):
+    id: str
+    name: str
+    color: str = "#38bdf8"
+    status: str = "active"
+
+
+class DocForgeFolderItem(BaseModel):
+    id: str
+    name: str
+    parent_id: str | None = None
+    project_id: str | None = None
+
+
+class DocForgeTagItem(BaseModel):
+    id: str
+    name: str
+    color: str = "#38bdf8"
+
+
+class DocForgeCategoryItem(BaseModel):
+    id: str
+    name: str
+    color: str = "#38bdf8"
+
+
+class DocForgeWorkspaceResponse(BaseModel):
+    """Combined DocForge document catalog and organization metadata."""
+
+    url: str
+    documents: list[DocForgeDocumentItem] = Field(default_factory=list)
+    projects: list[DocForgeProjectItem] = Field(default_factory=list)
+    folders: list[DocForgeFolderItem] = Field(default_factory=list)
+    tags: list[DocForgeTagItem] = Field(default_factory=list)
+    categories: list[DocForgeCategoryItem] = Field(default_factory=list)
+
+
+class DocForgeUploadResponse(BaseModel):
+    """Result of saving a scanned PDF or image into DocForge."""
+
+    ok: bool = True
+    document_id: str = ""
+    title: str = ""
+    open_url: str = ""
+    message: str = ""
