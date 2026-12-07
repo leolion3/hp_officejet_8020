@@ -1,10 +1,13 @@
 import type {
+  AdminAuthStatus,
   DashboardData,
   DeviceInfo,
+  DismissedAlertsState,
   DuplexCompleteOptions,
   DuplexSessionInfo,
   FlatbedSessionInfo,
   LiveStatusData,
+  OsDiagnosticsData,
   PdfPageOperation,
   PrintJobOptions,
   PrintJobResult,
@@ -76,6 +79,13 @@ export interface PrinterApiClient {
     payload: VirtualInkCalibratePayload
   ): Promise<ConsumableItem[]>;
   clearVirtualInk(station: string): Promise<ConsumableItem[]>;
+  getAdminAuthStatus(): Promise<AdminAuthStatus>;
+  loginAdmin(username: string, password: string): Promise<AdminAuthStatus>;
+  logoutAdmin(): Promise<AdminAuthStatus>;
+  setAdminLock(enabled: boolean): Promise<AdminAuthStatus>;
+  dismissAlert(kind: "category" | "alert", key: string): Promise<DismissedAlertsState>;
+  restoreAlerts(kind?: "category" | "alert", key?: string): Promise<DismissedAlertsState>;
+  diagnoseOsIntegration(): Promise<OsDiagnosticsData>;
 }
 
 export class HttpPrinterApiClient implements PrinterApiClient {
@@ -801,6 +811,57 @@ export class HttpPrinterApiClient implements PrinterApiClient {
       method: "DELETE",
     });
     return this.parseJsonOrThrow<ConsumableItem[]>(response);
+  }
+
+  async getAdminAuthStatus(): Promise<AdminAuthStatus> {
+    const response = await fetch(`${this.apiPrefix}/auth/status`, { cache: "no-store" });
+    return this.parseJsonOrThrow<AdminAuthStatus>(response);
+  }
+
+  async loginAdmin(username: string, password: string): Promise<AdminAuthStatus> {
+    const response = await fetch(`${this.apiPrefix}/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password }),
+    });
+    return this.parseJsonOrThrow<AdminAuthStatus>(response);
+  }
+
+  async logoutAdmin(): Promise<AdminAuthStatus> {
+    const response = await fetch(`${this.apiPrefix}/auth/logout`, { method: "POST" });
+    return this.parseJsonOrThrow<AdminAuthStatus>(response);
+  }
+
+  async setAdminLock(enabled: boolean): Promise<AdminAuthStatus> {
+    const response = await fetch(`${this.apiPrefix}/auth/lock`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    });
+    return this.parseJsonOrThrow<AdminAuthStatus>(response);
+  }
+
+  async dismissAlert(kind: "category" | "alert", key: string): Promise<DismissedAlertsState> {
+    const response = await fetch(`${this.apiPrefix}/alerts/dismiss`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind, key }),
+    });
+    return this.parseJsonOrThrow<DismissedAlertsState>(response);
+  }
+
+  async restoreAlerts(kind?: "category" | "alert", key?: string): Promise<DismissedAlertsState> {
+    const response = await fetch(`${this.apiPrefix}/alerts/restore`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: kind ?? null, key: key ?? null }),
+    });
+    return this.parseJsonOrThrow<DismissedAlertsState>(response);
+  }
+
+  async diagnoseOsIntegration(): Promise<OsDiagnosticsData> {
+    const response = await fetch(`${this.apiPrefix}/os/diagnostics`, { cache: "no-store" });
+    return this.parseJsonOrThrow<OsDiagnosticsData>(response);
   }
 }
 

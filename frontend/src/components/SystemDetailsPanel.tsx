@@ -234,9 +234,9 @@ function SpecCard({
       </h2>
       <dl className="divide-y divide-slate-800/80 text-xs">
         {rows.map(([label, value]) => (
-          <div key={label} className="py-2 flex items-center justify-between gap-4">
+          <div key={label} className="py-2 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
             <dt className="text-slate-400 shrink-0">{label}</dt>
-            <dd className="min-w-0 font-mono text-slate-100 text-right truncate" title={value}>
+            <dd className="min-w-0 font-mono text-slate-100 text-right break-all">
               {value}
             </dd>
           </div>
@@ -299,9 +299,9 @@ function ExtendedCartridgeCard({
 
       <dl className="divide-y divide-slate-800/60 text-[11px]">
         {details.map(([k, v]) => (
-          <div key={k} className="py-1.5 flex items-center justify-between gap-3">
+          <div key={k} className="py-1.5 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
             <dt className="text-slate-500 shrink-0">{k}</dt>
-            <dd className="min-w-0 font-mono text-slate-200 text-right truncate" title={v}>
+            <dd className="min-w-0 font-mono text-slate-200 text-right break-all">
               {v}
             </dd>
           </div>

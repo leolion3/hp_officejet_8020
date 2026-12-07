@@ -4,8 +4,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import {
   loadPdfDocument,
-  renderPdfPageToCanvas,
+  renderPdfPageResponsive,
   renderPdfThumbnailDataUrl,
+  type PdfZoomMode,
 } from "@/lib/pdfjs";
 import type { PrinterApiClient } from "@/lib/printerApi";
 import type { PdfPageOperation } from "@/types/printer";
@@ -36,6 +37,11 @@ export function ScanPdfOrganizer({
   const [pages, setPages] = useState<OrganizerPage[]>([]);
   const [selectedUid, setSelectedUid] = useState<string>("");
   const [thumbnails, setThumbnails] = useState<Record<number, string>>({});
+  const [zoomMode, setZoomMode] = useState<PdfZoomMode>("fit-page");
+  const [customScale, setCustomScale] = useState(1.0);
+  const [effectiveScale, setEffectiveScale] = useState(1.0);
+  const [zoomPercent, setZoomPercent] = useState(100);
+  const [stageSize, setStageSize] = useState({ width: 520, height: 600 });
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
   const [filename, setFilename] = useState(() => initialFilename.replace(/\.pdf$/i, ""));
@@ -51,6 +57,31 @@ export function ScanPdfOrganizer({
     setFilename(initialFilename.replace(/\.pdf$/i, ""));
   }, [initialFilename]);
 
+  // Measure preview stage responsively so default fit-page adapts to screen & document size
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el || typeof window === "undefined") return;
+
+    const measure = () => {
+      const targetHeight = Math.max(380, Math.min(760, Math.round(window.innerHeight * 0.62)));
+      const nextWidth = Math.max(240, el.clientWidth - 24);
+      setStageSize((prev) =>
+        Math.abs(prev.width - nextWidth) > 4 || Math.abs(prev.height - targetHeight) > 8
+          ? { width: nextWidth, height: targetHeight }
+          : prev
+      );
+    };
+
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, []);
+
   // Load scanned PDF via PDF.js
   useEffect(() => {
     let cancelled = false;
@@ -60,6 +91,7 @@ export function ScanPdfOrganizer({
     setDoc(null);
     setPages([]);
     setThumbnails({});
+    setZoomMode("fit-page");
 
     void loadPdfDocument(blob)
       .then((pdf) => {
@@ -123,26 +155,27 @@ export function ScanPdfOrganizer({
 
   const selectedPage = pages[selectedIndex] ?? null;
 
-  // Render active page into split-screen main preview canvas
+  // Render active page into split-screen main preview canvas with smart zoom
   useEffect(() => {
     if (!doc || !selectedPage || !canvasRef.current) return;
     let cancelled = false;
     renderTaskRef.current?.cancel();
-    const width = Math.max(260, Math.min(640, (stageRef.current?.clientWidth || 460) - 24));
 
-    void renderPdfPageToCanvas(
-      doc,
-      selectedPage.originalIndex + 1,
-      canvasRef.current,
-      width,
-      selectedPage.rotation
-    )
-      .then((task) => {
+    void renderPdfPageResponsive(doc, selectedPage.originalIndex + 1, canvasRef.current, {
+      availWidth: stageSize.width,
+      availHeight: stageSize.height,
+      zoomMode,
+      customScale,
+      extraRotation: selectedPage.rotation,
+    })
+      .then(({ task, metrics }) => {
         if (cancelled) {
           task.cancel();
           return;
         }
         renderTaskRef.current = task;
+        setEffectiveScale(metrics.scale);
+        setZoomPercent(metrics.zoomPercent);
         return task.promise;
       })
       .catch(() => {
@@ -153,12 +186,18 @@ export function ScanPdfOrganizer({
       cancelled = true;
       renderTaskRef.current?.cancel();
     };
-  }, [doc, selectedPage]);
+  }, [doc, selectedPage, stageSize, zoomMode, customScale]);
 
   const isModified = useMemo(() => {
     if (pages.length !== totalSourcePages) return true;
     return pages.some((p, idx) => p.originalIndex !== idx || p.rotation !== 0);
   }, [pages, totalSourcePages]);
+
+  function stepZoom(factor: number) {
+    const next = Math.max(0.25, Math.min(3.5, Number((effectiveScale * factor).toFixed(3))));
+    setCustomScale(next);
+    setZoomMode("custom");
+  }
 
   function movePage(fromIndex: number, toIndex: number) {
     if (
@@ -181,7 +220,9 @@ export function ScanPdfOrganizer({
   function rotatePage(index: number, delta: 90 | 180 | 270) {
     setPages((prev) =>
       prev.map((p, idx) =>
-        idx === index ? { ...p, rotation: (((p.rotation + delta) % 360) as 0 | 90 | 180 | 270) } : p
+        idx === index
+          ? { ...p, rotation: (((p.rotation + delta) % 360) as 0 | 90 | 180 | 270) }
+          : p
       )
     );
   }
@@ -247,10 +288,10 @@ export function ScanPdfOrganizer({
             <i className="fa-solid fa-file-pdf" />
           </span>
           <div className="min-w-0">
-            <h3 className="font-display text-sm font-semibold text-white truncate">
+            <h3 className="font-display text-sm font-semibold text-white break-words">
               Review &amp; Organize Pages Before Download
             </h3>
-            <p className="font-mono text-[11px] text-slate-400">
+            <p className="font-mono text-[11px] text-slate-400 break-words">
               {pages.length} of {totalSourcePages} page(s) · Drag thumbnails or use arrows to reorder, rotate, or delete
             </p>
           </div>
@@ -293,11 +334,11 @@ export function ScanPdfOrganizer({
       </div>
 
       {/* Split-Screen PDF.js Viewer + Reorderable Page Grid */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-        {/* Left: Crisp Full-Page PDF.js Preview */}
-        <div className="xl:col-span-7 flex flex-col rounded-xl border border-slate-800 bg-[#05070c] overflow-hidden min-w-0">
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+        {/* Left: Crisp Full-Page PDF.js Preview with Smart Zoom */}
+        <div className="xl:col-span-7 flex flex-col rounded-xl border border-slate-800 bg-[#05070c] min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-950/80 px-3 py-2 text-xs">
-            <div className="flex items-center gap-2 font-mono text-[11px] text-slate-300">
+            <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-300">
               <span>
                 Page <strong>{selectedIndex + 1}</strong> / {pages.length || 1}
               </span>
@@ -314,7 +355,57 @@ export function ScanPdfOrganizer({
             </div>
 
             {selectedPage && (
-              <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {/* Zoom Controls */}
+                <div className="inline-flex items-center rounded-lg border border-slate-700 bg-slate-900 font-mono text-[11px] overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => stepZoom(0.8)}
+                    className="px-2 py-1 text-slate-200 hover:bg-slate-800"
+                    title="Zoom out"
+                    aria-label="Zoom out"
+                  >
+                    <i className="fa-solid fa-minus text-[10px]" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setZoomMode("fit-page")}
+                    className="border-x border-slate-700 px-2 py-1 text-[10px] text-sky-300 hover:bg-slate-800"
+                    title="Reset to Fit Page"
+                  >
+                    {zoomPercent}%
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => stepZoom(1.25)}
+                    className="px-2 py-1 text-slate-200 hover:bg-slate-800"
+                    title="Zoom in"
+                    aria-label="Zoom in"
+                  >
+                    <i className="fa-solid fa-plus text-[10px]" />
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setZoomMode(zoomMode === "fit-page" ? "fit-width" : "fit-page")}
+                  className={`rounded-lg border px-2 py-1 font-mono text-[10px] transition ${
+                    zoomMode !== "custom"
+                      ? "border-sky-500/50 bg-sky-500/15 text-sky-200"
+                      : "border-slate-700 bg-slate-900 text-slate-300 hover:border-sky-500/50"
+                  }`}
+                  title={zoomMode === "fit-page" ? "Switch to Fit Width" : "Switch to Fit Full Page"}
+                >
+                  {zoomMode === "fit-page"
+                    ? "Fit Page"
+                    : zoomMode === "fit-width"
+                      ? "Fit Width"
+                      : "Fit"}
+                </button>
+
+                <span className="h-4 w-px bg-slate-800" />
+
+                {/* Page Navigation & Orientation */}
                 <button
                   type="button"
                   disabled={selectedIndex <= 0}
@@ -333,7 +424,6 @@ export function ScanPdfOrganizer({
                 >
                   <i className="fa-solid fa-chevron-right" />
                 </button>
-                <span className="mx-1 h-4 w-px bg-slate-800" />
                 <button
                   type="button"
                   onClick={() => rotatePage(selectedIndex, 270)}
@@ -366,27 +456,31 @@ export function ScanPdfOrganizer({
 
           <div
             ref={stageRef}
-            className="flex min-h-[260px] max-h-[460px] items-center justify-center overflow-auto p-3"
+            className={`flex overflow-auto p-3 ${
+              zoomMode === "fit-page" ? "min-h-[360px]" : "h-[65dvh] min-h-[380px] max-h-[800px]"
+            }`}
           >
             {loading ? (
-              <div className="flex items-center gap-2 font-mono text-xs text-slate-400">
+              <div className="m-auto flex items-center gap-2 font-mono text-xs text-slate-400">
                 <i className="fa-solid fa-spinner fa-spin text-sky-400" />
                 <span>Loading PDF preview...</span>
               </div>
             ) : (
-              <canvas ref={canvasRef} className="max-w-full h-auto rounded-sm shadow-2xl" />
+              <div className="m-auto shrink-0 shadow-2xl">
+                <canvas ref={canvasRef} className="block rounded-sm" />
+              </div>
             )}
           </div>
         </div>
 
         {/* Right: Draggable & Touch-Friendly Page Organizer */}
-        <div className="xl:col-span-5 flex flex-col rounded-xl border border-slate-800 bg-slate-900/60 overflow-hidden min-w-0">
-          <div className="flex items-center justify-between border-b border-slate-800 px-3 py-2 text-xs text-slate-400">
+        <div className="xl:col-span-5 flex flex-col rounded-xl border border-slate-800 bg-slate-900/60 min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-3 py-2 text-xs text-slate-400">
             <span className="font-semibold text-slate-300">Page Order</span>
             <span className="font-mono text-[10px] text-slate-500">Drag or tap arrows</span>
           </div>
 
-          <div className="max-h-[460px] overflow-y-auto p-2.5 grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-2 gap-2.5">
+          <div className="max-h-[65dvh] overflow-y-auto p-2.5 grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-2 gap-2.5">
             {pages.map((item, idx) => {
               const active = item.uid === selectedPage?.uid;
               const isDropTarget = dragOverIndex === idx && dragIndex !== idx;
@@ -420,8 +514,10 @@ export function ScanPdfOrganizer({
                         : "border-slate-800 bg-slate-950/75 hover:border-slate-600"
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-1 font-mono text-[10px]">
-                    <span className={active ? "text-sky-300 font-bold" : "text-slate-300 font-semibold"}>
+                  <div className="flex flex-wrap items-center justify-between gap-1 font-mono text-[10px]">
+                    <span
+                      className={active ? "text-sky-300 font-bold" : "text-slate-300 font-semibold"}
+                    >
                       #{idx + 1}
                     </span>
                     <div className="flex items-center gap-1">
@@ -435,7 +531,7 @@ export function ScanPdfOrganizer({
                     </div>
                   </div>
 
-                  <div className="flex h-28 items-center justify-center overflow-hidden rounded-lg bg-white/95 p-1">
+                  <div className="flex h-32 items-center justify-center rounded-lg bg-white/95 p-1">
                     {thumb ? (
                       <img
                         src={thumb}
@@ -451,7 +547,7 @@ export function ScanPdfOrganizer({
 
                   {/* Mobile & Desktop Quick Controls */}
                   <div
-                    className="flex items-center justify-between gap-1 pt-0.5"
+                    className="flex flex-wrap items-center justify-between gap-1 pt-0.5"
                     onClick={(e) => e.stopPropagation()}
                   >
                     <div className="flex items-center gap-1">

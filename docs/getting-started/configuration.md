@@ -1,37 +1,52 @@
-# Configuration & Environment Variables
+# Configuration
 
-All runtime settings are driven via `.env` or container environment variables.
+Settings are configured through your `.env` file (or container environment variables).
 
-## Backend (`hp-webui-api`)
+## Essential Settings (All Most Users Need)
 
-| Variable | Required | Default | Description |
-| :--- | :---: | :--- | :--- |
-| `PRINTER_HOST` | **Yes** | `<YOUR_PRINTERS_IPv4_ADDRESS>` | Local IP address or hostname of the HP printer. |
-| `PRINTER_PASSWORD` | **Yes*** | *(empty)* | Printer EWS admin password or cartridge-door PIN (*required for protected reads and all write operations). |
-| `PRINTER_USERNAME` | No | `admin` | Printer EWS administrator username. |
-| `PRINTER_AUTH_MODE` | No | `auto` | Auth mode: `auto` (negotiates Basic/Digest on `401`), `basic`, or `digest`. |
-| `PRINTER_SCHEME` | No | `https` | Scheme used for LEDM, eSCL, and CDM calls (`https` or `http`). |
-| `PRINTER_PORT` | No | `443` | Port for LEDM and CDM endpoints (`443` or `80`). |
-| `PRINTER_ESCL_PORT` | No | `443` | Port for eSCL scanning (`443`, `80`, or `8080`). |
-| `PRINTER_IPP_SCHEME` | No | `http` | Scheme for IPP printing (`http` or `https`). |
-| `PRINTER_IPP_PORT` | No | `631` | Port for IPP printing (`631`). |
-| `PRINTER_VERIFY_TLS` | No | `false` | Verify printer TLS certificate (`false` for HP's self-signed cert). |
-| `PRINTER_CA_BUNDLE` | No | *(none)* | Optional container path to a custom CA PEM bundle. |
-| `PRINTER_MAX_CONCURRENCY` | No | `2` | Semaphore cap on simultaneous requests to the printer. |
-| `PRINTER_MAX_CONNECTIONS` | No | `10` | Max pooled HTTP connections in `httpx.AsyncClient`. |
-| `DEFAULT_TIMEOUT_SEC` | No | `10.0` | Timeout (seconds) for telemetry and config requests. |
-| `PRINT_TIMEOUT_SEC` | No | `45.0` | Timeout (seconds) for IPP print job transmission. |
-| `SCAN_TIMEOUT_SEC` | No | `150.0` | Timeout (seconds) for eSCL scan page acquisition. |
-| `MAX_UPLOAD_BYTES` | No | `52428800` | Maximum print upload size in bytes (50 MB default). |
-| `LOG_LEVEL` | No | `INFO` | JSON log verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`). |
+| Variable | Example | What It Does |
+| :--- | :--- | :--- |
+| `PRINTER_HOST` | `192.168.1.50` | Your printer's **static local IPv4 address** (assign a DHCP reservation in your router so it never changes). |
+| `PRINTER_PASSWORD` | `12345678` | Your printer's admin password or the **8-digit PIN** printed inside the cartridge access door. Needed for changing settings, cleaning, and protected status pages. |
+| `TLS_SAN` | `DNS:hp-webui.local,IP:192.168.1.10` | Hostnames and IP addresses you use to open the web app (used when generating the local HTTPS certificate). |
+| `HTTP_PORT` / `HTTPS_PORT` / `IPP_PORT` | `8080` / `8443` / `6310` | Host ports exposed by the container. Defaults are `80` / `443` / `631`; change them if another service (like Home Assistant or host CUPS) already uses those ports. |
 
-## Frontend, Ports & TLS (`hp-webui-nginx`)
+---
 
-| Variable | Required | Default | Description |
-| :--- | :---: | :--- | :--- |
-| `HTTP_PORT` | No | `80` | Host port mapped to HTTP (auto-redirects to HTTPS). |
-| `HTTPS_PORT` | No | `443` | Host port mapped to HTTPS (`443`). |
-| `IPP_PORT` | No | `631` | Host port mapped to the IPP/eSCL listener. Change to `6310` if host CUPS binds `631`. |
-| `TLS_CN` | No | `hp-webui.local` | Common Name for the auto-generated certificate. |
-| `TLS_SAN` | No | `DNS:hp-webui.local,DNS:localhost,IP:127.0.0.1` | Comma-separated Subject Alternative Names for the LAN cert. |
-| `TLS_DAYS` | No | `825` | Self-signed certificate validity period in days. |
+## Advanced & Tuning Options
+
+Most setups work out of the box with the defaults below.
+
+### Backend (`hp-webui-api`)
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `PRINTER_USERNAME` | `admin` | Printer web admin username. |
+| `PRINTER_AUTH_MODE` | `auto` | Authentication mode: `auto` (detects Basic/Digest automatically), `basic`, or `digest`. |
+| `ADMIN_LOCK_ENABLED` | `false` | Optional Admin Settings Lock (`false` by default). When `true` (or toggled on in **Network & FW**), locks admin tabs behind `PRINTER_USERNAME` / `PRINTER_PASSWORD` while keeping **Overview**, **Print**, **Scan**, and **Connect OS** open. |
+| `PRINTER_SCHEME` | `https` | Protocol used to talk to the printer (`https` or `http`). |
+| `PRINTER_PORT` | `443` | Printer HTTP/HTTPS port for status and settings (`443` or `80`). |
+| `PRINTER_ESCL_PORT` | `443` | Printer port for scanning (`443`, `80`, or `8080`). |
+| `PRINTER_IPP_SCHEME` | `http` | Protocol used for direct printing (`http` or `https`). |
+| `PRINTER_IPP_PORT` | `631` | Printer IPP port (`631`). |
+| `PRINTER_VERIFY_TLS` | `false` | Verify the printer's own TLS certificate (`false` for HP's built-in self-signed cert). |
+| `PRINTER_CA_BUNDLE` | *(none)* | Optional container path to a custom CA PEM file for printer TLS verification. |
+| `PRINTER_MAX_CONCURRENCY` | `2` | Maximum simultaneous requests sent to the printer so its small embedded CPU isn't overloaded. |
+| `PRINTER_MAX_CONNECTIONS` | `10` | Maximum pooled HTTP connections to the printer. |
+| `DEFAULT_TIMEOUT_SEC` | `10.0` | Timeout (seconds) for status and settings requests. |
+| `PRINT_TIMEOUT_SEC` | `45.0` | Timeout (seconds) for sending print jobs. |
+| `SCAN_TIMEOUT_SEC` | `150.0` | Timeout (seconds) for acquiring scanned pages. |
+| `MAX_UPLOAD_BYTES` | `52428800` | Maximum upload size in bytes for printing and PDF reorganization (`50 MB` default). |
+| `DATA_DIR` | `/app/data` | Persistent folder storing `virtual_ink.json` calibration baselines (mount the `hp_data` volume here). |
+| `LOG_LEVEL` | `INFO` | Backend JSON log level (`DEBUG`, `INFO`, `WARNING`, `ERROR`). |
+
+### Frontend & TLS (`hp-webui-nginx`)
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `HTTP_PORT` | `80` | Host HTTP port (redirects automatically to HTTPS). |
+| `HTTPS_PORT` | `443` | Host HTTPS port serving the web UI. |
+| `IPP_PORT` | `631` | Host IPP/eSCL port for native OS printing & scanning. |
+| `TLS_CN` | `hp-webui.local` | Common Name for the auto-generated self-signed TLS certificate. |
+| `TLS_SAN` | `DNS:hp-webui.local,DNS:localhost,IP:127.0.0.1` | Comma-separated Subject Alternative Names for the local TLS certificate. |
+| `TLS_DAYS` | `825` | Self-signed certificate validity period in days. |

@@ -12,9 +12,11 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import httpx
-from fastapi import FastAPI, File, Form, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+from app.admin_auth import AdminLockManager, require_admin_access
+from app.alert_store import JsonDismissedAlertsStore
 from app.auth import HpAdaptiveAuth
 from app.config import PrinterSettings, load_settings
 from app.duplex_store import DuplexSessionStore
@@ -31,15 +33,22 @@ from pathlib import Path
 from app.ink_store import JsonVirtualInkStore
 from app.media import reorganize_pdf
 from app.schemas import (
+    AdminAuthStatusResponse,
+    AdminLockUpdateRequest,
+    AdminLoginRequest,
+    AlertDismissRequest,
+    AlertRestoreRequest,
     ConsumableItem,
     DashboardResponse,
     DeviceInfo,
+    DismissedAlertsState,
     DuplexCompleteRequest,
     DuplexSessionInfo,
     FlatbedFinishRequest,
     FlatbedSessionInfo,
     HealthResponse,
     LiveStatusResponse,
+    OsDiagnosticsResponse,
     PrintJobOptions,
     PrintJobResponse,
     QuietModeUpdateRequest,
@@ -66,6 +75,9 @@ def create_app(settings: PrinterSettings | None = None) -> FastAPI:
         version="2.1.0",
         lifespan=_build_lifespan(resolved),
     )
+    application.state.admin_lock = AdminLockManager(
+        resolved, Path(resolved.data_dir) / "admin_lock.json"
+    )
     _register_exception_handlers(application)
     _register_api_routes(application, resolved)
     _register_network_proxy_routes(application)
@@ -79,10 +91,11 @@ def _build_lifespan(settings: PrinterSettings):
         client = _create_http_client(settings)
         throttle = asyncio.Semaphore(settings.printer_max_concurrency)
         ink_store = JsonVirtualInkStore(Path(settings.data_dir) / "virtual_ink.json")
+        alert_store = JsonDismissedAlertsStore(Path(settings.data_dir) / "dismissed_alerts.json")
         duplex_store = DuplexSessionStore()
         flatbed_store = FlatbedSessionStore()
         application.state.gateway = HpPrinterGateway(
-            settings, client, throttle, ink_store, duplex_store, flatbed_store
+            settings, client, throttle, ink_store, duplex_store, flatbed_store, alert_store
         )
         application.state.control_gateway = HpControlGateway(settings, client, throttle)
         try:
@@ -126,13 +139,75 @@ def _register_exception_handlers(application: FastAPI) -> None:
 
 def _register_api_routes(application: FastAPI, settings: PrinterSettings) -> None:
 
-    @application.put("/api/ink/virtual/{station}", response_model=list[ConsumableItem])
+    @application.get("/api/auth/status", response_model=AdminAuthStatusResponse)
+    async def get_admin_auth_status(request: Request) -> AdminAuthStatusResponse:
+        status = _resolve_admin_lock(request).get_status(request)
+        return AdminAuthStatusResponse(**status.__dict__)
+
+    @application.post("/api/auth/login", response_model=AdminAuthStatusResponse)
+    async def admin_login(
+        request: Request, response: Response, payload: AdminLoginRequest
+    ) -> AdminAuthStatusResponse:
+        manager = _resolve_admin_lock(request)
+        if not manager.credentials_configured:
+            raise PrinterValidationError("PRINTER_PASSWORD is not configured in .env.")
+        if not manager.verify_credentials(payload.username, payload.password):
+            raise HTTPException(status_code=401, detail="Invalid admin username or password.")
+        manager.set_session_cookie(request, response)
+        return AdminAuthStatusResponse(
+            lock_enabled=manager.lock_enabled,
+            authenticated=True,
+            credentials_configured=manager.credentials_configured,
+            username_hint=manager.username_hint,
+        )
+
+    @application.post("/api/auth/logout", response_model=AdminAuthStatusResponse)
+    async def admin_logout(request: Request, response: Response) -> AdminAuthStatusResponse:
+        manager = _resolve_admin_lock(request)
+        manager.clear_session_cookie(response)
+        return AdminAuthStatusResponse(
+            lock_enabled=manager.lock_enabled,
+            authenticated=not manager.lock_enabled,
+            credentials_configured=manager.credentials_configured,
+            username_hint=manager.username_hint,
+        )
+
+    @application.put(
+        "/api/auth/lock",
+        response_model=AdminAuthStatusResponse,
+        dependencies=[Depends(require_admin_access)],
+    )
+    async def update_admin_lock(
+        request: Request, response: Response, payload: AdminLockUpdateRequest
+    ) -> AdminAuthStatusResponse:
+        manager = _resolve_admin_lock(request)
+        enabled = await manager.set_lock_enabled(payload.enabled)
+        if enabled:
+            manager.set_session_cookie(request, response)
+        else:
+            manager.clear_session_cookie(response)
+        return AdminAuthStatusResponse(
+            lock_enabled=enabled,
+            authenticated=True,
+            credentials_configured=manager.credentials_configured,
+            username_hint=manager.username_hint,
+        )
+
+    @application.put(
+        "/api/ink/virtual/{station}",
+        response_model=list[ConsumableItem],
+        dependencies=[Depends(require_admin_access)],
+    )
     async def calibrate_virtual_ink(
         request: Request, station: str, payload: VirtualInkCalibrateRequest
     ) -> list[ConsumableItem]:
         return await _resolve_gateway(request).calibrate_virtual_ink(station, payload)
 
-    @application.delete("/api/ink/virtual/{station}", response_model=list[ConsumableItem])
+    @application.delete(
+        "/api/ink/virtual/{station}",
+        response_model=list[ConsumableItem],
+        dependencies=[Depends(require_admin_access)],
+    )
     async def clear_virtual_ink(request: Request, station: str) -> list[ConsumableItem]:
         return await _resolve_gateway(request).clear_virtual_ink(station)
     
@@ -147,7 +222,28 @@ def _register_api_routes(application: FastAPI, settings: PrinterSettings) -> Non
 
     @application.get("/api/dashboard", response_model=DashboardResponse)
     async def get_dashboard(request: Request) -> DashboardResponse:
-        return await _resolve_gateway(request).fetch_dashboard()
+        dash = await _resolve_gateway(request).fetch_dashboard()
+        manager = _resolve_admin_lock(request)
+        if manager.lock_enabled and not manager.is_request_authenticated(request):
+            return dash.model_copy(update={"raw_snapshots": {}})
+        return dash
+
+    @application.get("/api/alerts/dismissed", response_model=DismissedAlertsState)
+    async def get_dismissed_alerts(request: Request) -> DismissedAlertsState:
+        return await _resolve_gateway(request).get_dismissed_alerts()
+
+    @application.post("/api/alerts/dismiss", response_model=DismissedAlertsState)
+    async def dismiss_alert(request: Request, payload: AlertDismissRequest) -> DismissedAlertsState:
+        return await _resolve_gateway(request).dismiss_alert(payload.kind, payload.key)
+
+    @application.post("/api/alerts/restore", response_model=DismissedAlertsState)
+    async def restore_alerts(request: Request, payload: AlertRestoreRequest) -> DismissedAlertsState:
+        return await _resolve_gateway(request).restore_alerts(payload.kind, payload.key)
+
+    @application.get("/api/os/diagnostics", response_model=OsDiagnosticsResponse)
+    async def diagnose_os_integration(request: Request) -> OsDiagnosticsResponse:
+        public_host, public_scheme = _extract_public_origin(request)
+        return await _resolve_gateway(request).diagnose_os_integration(public_host, public_scheme)
 
     @application.get("/api/status/live", response_model=LiveStatusResponse)
     async def get_live_status(request: Request) -> LiveStatusResponse:
@@ -160,7 +256,11 @@ def _register_api_routes(application: FastAPI, settings: PrinterSettings) -> Non
         headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
         return StreamingResponse(_sse_status_generator(request, gateway), media_type="text/event-stream", headers=headers)
 
-    @application.put("/api/settings/quiet-mode", response_model=DeviceInfo)
+    @application.put(
+        "/api/settings/quiet-mode",
+        response_model=DeviceInfo,
+        dependencies=[Depends(require_admin_access)],
+    )
     async def update_quiet_mode(request: Request, payload: QuietModeUpdateRequest) -> DeviceInfo:
         return await _resolve_gateway(request).set_quiet_mode(payload)
 
@@ -390,7 +490,11 @@ def _register_api_routes(application: FastAPI, settings: PrinterSettings) -> Non
         mime = file.content_type or "application/octet-stream"
         return await _resolve_gateway(request).submit_print_job(file.filename or "document", mime, payload, options)
 
-    @application.get("/api/raw", response_model=RawEndpointResponse)
+    @application.get(
+        "/api/raw",
+        response_model=RawEndpointResponse,
+        dependencies=[Depends(require_admin_access)],
+    )
     async def inspect_raw(
         request: Request, path: str = Query("/DevMgmt/ProductStatusDyn.xml")
     ) -> RawEndpointResponse:
@@ -398,21 +502,77 @@ def _register_api_routes(application: FastAPI, settings: PrinterSettings) -> Non
 
 
 def _register_network_proxy_routes(application: FastAPI) -> None:
+    @application.post("/")
     @application.post("/ipp")
+    @application.post("/ipp/")
     @application.post("/ipp/print")
     @application.post("/ipp/printer")
-    async def ipp_network_proxy(request: Request) -> Response:
+    @application.post("/printers/{queue:path}")
+    async def ipp_network_proxy(request: Request, queue: str = "") -> Response:
+        del queue
         raw_body = await request.body()
-        status_code, content, content_type = await _resolve_gateway(request).proxy_ipp_request(raw_body)
+        public_host, public_scheme = _extract_public_origin(request)
+        status_code, content, content_type = await _resolve_gateway(request).proxy_ipp_request(
+            raw_body,
+            public_host=public_host,
+            public_scheme=public_scheme,
+            content_encoding=request.headers.get("content-encoding"),
+        )
         return Response(content=content, status_code=status_code, media_type=content_type)
 
+    @application.get("/ipp/{subpath:path}")
+    async def ipp_asset_proxy(request: Request, subpath: str) -> Response:
+        status_code, content, content_type = await _resolve_gateway(request).proxy_printer_asset(
+            f"/ipp/{subpath.lstrip('/')}"
+        )
+        return Response(content=content, status_code=status_code, media_type=content_type)
+
+    @application.get("/images/{subpath:path}")
+    async def images_asset_proxy(request: Request, subpath: str) -> Response:
+        status_code, content, content_type = await _resolve_gateway(request).proxy_printer_asset(
+            f"/images/{subpath.lstrip('/')}"
+        )
+        return Response(
+            content=content,
+            status_code=status_code,
+            media_type=content_type,
+            headers={"Cache-Control": "max-age=86400"},
+        )
+
+    @application.get("/webApps/{subpath:path}")
+    async def webapps_asset_proxy(request: Request, subpath: str) -> Response:
+        status_code, content, content_type = await _resolve_gateway(request).proxy_printer_asset(
+            f"/webApps/{subpath.lstrip('/')}"
+        )
+        return Response(
+            content=content,
+            status_code=status_code,
+            media_type=content_type,
+            headers={"Cache-Control": "max-age=86400"},
+        )
+
+    @application.api_route("/eSCL", methods=["GET", "POST", "DELETE"])
     @application.api_route("/eSCL/{subpath:path}", methods=["GET", "POST", "DELETE"])
-    async def escl_network_proxy(request: Request, subpath: str) -> Response:
+    async def escl_network_proxy(request: Request, subpath: str = "") -> Response:
         body = await request.body() if request.method == "POST" else None
+        public_host, public_scheme = _extract_public_origin(request)
         status_code, content, headers = await _resolve_gateway(request).proxy_escl_request(
-            request.method, subpath, body, request.headers.get("content-type")
+            request.method,
+            subpath,
+            body,
+            request.headers.get("content-type"),
+            public_host=public_host,
+            public_scheme=public_scheme,
         )
         return Response(content=content, status_code=status_code, headers=headers)
+
+
+def _extract_public_origin(request: Request) -> tuple[str, str]:
+    forwarded_host = request.headers.get("x-forwarded-host", "").split(",")[0].strip()
+    host = forwarded_host or request.headers.get("host", "").strip() or request.url.netloc
+    forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    scheme = forwarded_proto if forwarded_proto in ("http", "https") else request.url.scheme
+    return host, scheme
 
 
 async def _sse_status_generator(request: Request, gateway: PrinterGateway) -> AsyncIterator[str]:
@@ -425,6 +585,10 @@ async def _sse_status_generator(request: Request, gateway: PrinterGateway) -> As
 
 def _resolve_gateway(request: Request) -> PrinterGateway:
     return request.app.state.gateway
+
+
+def _resolve_admin_lock(request: Request) -> AdminLockManager:
+    return request.app.state.admin_lock
 
 
 def _create_http_client(settings: PrinterSettings) -> httpx.AsyncClient:

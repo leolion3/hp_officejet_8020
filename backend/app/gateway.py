@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+import gzip
 import logging
+import re
+import zlib
 from datetime import datetime, timezone
-from typing import Protocol
+from typing import Literal, Protocol
 from urllib.parse import urljoin, urlparse
 
 import httpx
 
+from app.alert_store import JsonDismissedAlertsStore
 from app.config import PrinterSettings
 from app.duplex_store import DuplexSessionStore
 from app.exceptions import (
@@ -22,13 +26,16 @@ from app.exceptions import (
 )
 from app.flatbed_store import FlatbedSessionStore
 from app.ipp import (
+    build_ipp_get_capabilities,
     build_ipp_get_jobs,
     build_ipp_get_printer_state,
     build_ipp_print_job,
+    parse_ipp_capabilities,
     parse_ipp_jobs,
     parse_ipp_printer_state,
     parse_ipp_status,
     rewrite_ipp_printer_uri,
+    rewrite_ipp_response_uris,
 )
 from app.media import assemble_duplex_pdf, prepare_print_document, process_scan_pages, split_pdf_pages
 from app.ink_store import (
@@ -53,12 +60,14 @@ from app.schemas import (
     ConsumableItem,
     DashboardResponse,
     DeviceInfo,
+    DismissedAlertsState,
     DuplexCompleteRequest,
     DuplexSessionInfo,
     FlatbedFinishRequest,
     FlatbedSessionInfo,
     IppJobInfo,
     LiveStatusResponse,
+    OsDiagnosticsResponse,
     PrintJobOptions,
     PrintJobResponse,
     PrinterStatus,
@@ -133,11 +142,39 @@ class PrinterGateway(Protocol):
         self, filename: str, mime_type: str, payload: bytes, options: PrintJobOptions
     ) -> PrintJobResponse: ...
 
-    async def proxy_ipp_request(self, raw_ipp_body: bytes) -> tuple[int, bytes, str]: ...
+    async def proxy_ipp_request(
+        self,
+        raw_ipp_body: bytes,
+        public_host: str = "",
+        public_scheme: str = "http",
+        content_encoding: str | None = None,
+    ) -> tuple[int, bytes, str]: ...
+
+    async def proxy_printer_asset(self, path: str) -> tuple[int, bytes, str]: ...
 
     async def proxy_escl_request(
-        self, method: str, subpath: str, body: bytes | None, content_type: str | None
+        self,
+        method: str,
+        subpath: str,
+        body: bytes | None,
+        content_type: str | None,
+        public_host: str = "",
+        public_scheme: str = "http",
     ) -> tuple[int, bytes, dict[str, str]]: ...
+
+    async def diagnose_os_integration(
+        self, public_host: str = "", public_scheme: str = "http"
+    ) -> OsDiagnosticsResponse: ...
+
+    async def get_dismissed_alerts(self) -> DismissedAlertsState: ...
+
+    async def dismiss_alert(
+        self, kind: Literal["category", "alert"], key: str
+    ) -> DismissedAlertsState: ...
+
+    async def restore_alerts(
+        self, kind: Literal["category", "alert"] | None = None, key: str | None = None
+    ) -> DismissedAlertsState: ...
 
     async def fetch_raw_endpoint(self, path: str) -> RawEndpointResponse: ...
 
@@ -157,6 +194,7 @@ class HpPrinterGateway:
         ink_store: VirtualInkStore,
         duplex_store: DuplexSessionStore | None = None,
         flatbed_store: FlatbedSessionStore | None = None,
+        alert_store: JsonDismissedAlertsStore | None = None,
     ) -> None:
         self._settings = settings
         self._client = client
@@ -164,21 +202,45 @@ class HpPrinterGateway:
         self._ink_store = ink_store
         self._duplex_store = duplex_store or DuplexSessionStore()
         self._flatbed_store = flatbed_store or FlatbedSessionStore()
+        self._alert_store = alert_store
 
     async def fetch_dashboard(self) -> DashboardResponse:
         """Auto-fetch all 6 LEDM and eSCL XML resources concurrently with virtual ink baselines.
 
         Hoare Triple:
             {P}: Gateway configured with valid local printer URLs and ink_store.
-            C:   Issue throttled parallel GETs, load virtual baselines, and merge telemetry.
+            C:   Issue throttled parallel GETs, load virtual baselines & dismissed alerts, merge telemetry.
             {Q}: Returns complete DashboardResponse with extended device/supply telemetry.
         """
         targets = self._dashboard_targets()
-        results, baselines = await asyncio.gather(
+        results, baselines, dismissed = await asyncio.gather(
             asyncio.gather(*(self._fetch_optional_text(base, path) for base, path in targets)),
             self._ink_store.load_all(),
+            self.get_dismissed_alerts(),
         )
-        return self._assemble_dashboard(targets, list(results), baselines)
+        return self._assemble_dashboard(targets, list(results), baselines, dismissed)
+
+    async def get_dismissed_alerts(self) -> DismissedAlertsState:
+        """Return persisted dismissed alert keys and status categories."""
+        if self._alert_store is None:
+            return DismissedAlertsState()
+        return await self._alert_store.load()
+
+    async def dismiss_alert(
+        self, kind: Literal["category", "alert"], key: str
+    ) -> DismissedAlertsState:
+        """Persist dismissal of a single status category or alert key."""
+        if self._alert_store is None:
+            return DismissedAlertsState()
+        return await self._alert_store.dismiss(kind, key)
+
+    async def restore_alerts(
+        self, kind: Literal["category", "alert"] | None = None, key: str | None = None
+    ) -> DismissedAlertsState:
+        """Restore one or all dismissed status categories and alerts."""
+        if self._alert_store is None:
+            return DismissedAlertsState()
+        return await self._alert_store.restore(kind, key)
 
     async def fetch_live_status(self) -> LiveStatusResponse:
         """Concurrently query IPP print queue, LEDM status, and eSCL scanner status.
@@ -441,9 +503,7 @@ class HpPrinterGateway:
             prepare_print_document, filename, mime_type, payload, options.page_range
         )
         frame = build_ipp_print_job(self._settings.ipp_url, filename, norm_mime, norm_bytes, options)
-        response = await self._send_request(
-            "POST", self._settings.ipp_url, frame, "application/ipp", self._settings.print_timeout_sec
-        )
+        response, _ = await self._forward_ipp_frame(frame, self._settings.print_timeout_sec)
         code, status_name = parse_ipp_status(response.content)
         return PrintJobResponse(
             accepted=code <= 0x0002,
@@ -453,24 +513,162 @@ class HpPrinterGateway:
             bytes_sent=len(norm_bytes),
         )
 
-    async def proxy_ipp_request(self, raw_ipp_body: bytes) -> tuple[int, bytes, str]:
-        """Forward an OS-native binary IPP request to the physical printer with URI rewriting."""
-        rewritten = rewrite_ipp_printer_uri(raw_ipp_body, self._settings.ipp_url)
-        response = await self._send_request(
-            "POST", self._settings.ipp_url, rewritten, "application/ipp", self._settings.print_timeout_sec
-        )
-        return response.status_code, response.content, response.headers.get("content-type", "application/ipp")
+    async def proxy_ipp_request(
+        self,
+        raw_ipp_body: bytes,
+        public_host: str = "",
+        public_scheme: str = "http",
+        content_encoding: str | None = None,
+    ) -> tuple[int, bytes, str]:
+        """Forward an OS-native binary IPP request with request & response URI rewriting.
+
+        Handles gzip/deflate request bodies from macOS CUPS, automatic HTTPS fallback if the
+        physical printer enforces TLS (HTTP 426 / 301), and rewrites printer-hosted response URIs
+        (printer-uri-supported, printer-icons, printer-strings-uri, job-uri) back to the proxy.
+        """
+        decoded_body = _decompress_ipp_body(raw_ipp_body, content_encoding)
+        response, _ = await self._forward_ipp_frame(decoded_body, self._settings.print_timeout_sec)
+        content = response.content
+        if response.status_code == 200 and content and public_host:
+            ipp_netloc, ipps_netloc, http_scheme, http_netloc = _resolve_public_netlocs(
+                public_host, public_scheme, self._settings.public_ipp_port
+            )
+            content = rewrite_ipp_response_uris(
+                content,
+                self._settings.printer_host,
+                ipp_netloc,
+                ipps_netloc,
+                http_scheme,
+                http_netloc,
+            )
+        return response.status_code, content, response.headers.get("content-type", "application/ipp")
+
+    async def proxy_printer_asset(self, path: str) -> tuple[int, bytes, str]:
+        """Proxy read-only printer assets (IPP localization strings, printer icons) for OS drivers."""
+        clean_path = self._sanitize_path(path)
+        url = f"{self._settings.base_url}{clean_path}"
+        response = await self._send_request("GET", url, None, None, self._settings.default_timeout_sec)
+        return response.status_code, response.content, response.headers.get("content-type", "application/octet-stream")
 
     async def proxy_escl_request(
-        self, method: str, subpath: str, body: bytes | None, content_type: str | None
+        self,
+        method: str,
+        subpath: str,
+        body: bytes | None,
+        content_type: str | None,
+        public_host: str = "",
+        public_scheme: str = "http",
     ) -> tuple[int, bytes, dict[str, str]]:
         """Forward an OS-native eSCL/AirScan request directly to the physical scanner."""
-        clean_sub = self._sanitize_path(f"/eSCL/{subpath.lstrip('/')}")
+        clean_sub = self._sanitize_path(f"/eSCL/{subpath.lstrip('/')}" if subpath else "/eSCL")
         url = f"{self._settings.escl_base_url}{clean_sub}"
         response = await self._send_request(
             method, url, body or None, content_type, self._settings.scan_timeout_sec
         )
-        return response.status_code, response.content, self._extract_escl_headers(response)
+        content = response.content
+        resp_ctype = response.headers.get("content-type", "text/xml")
+        if public_host and content and "xml" in resp_ctype.lower():
+            content = _rewrite_escl_xml_host(
+                content, self._settings.printer_host, public_scheme, public_host
+            )
+        return response.status_code, content, self._extract_escl_headers(response)
+
+    async def diagnose_os_integration(
+        self, public_host: str = "", public_scheme: str = "http"
+    ) -> OsDiagnosticsResponse:
+        """Run a live IPP Get-Printer-Attributes + eSCL Capabilities check through the proxy pipeline."""
+        escl_res = await self._fetch_optional_text(self._settings.escl_base_url, "/eSCL/ScannerCapabilities")
+        escl_caps = parse_scanner_capabilities(escl_res[0]) if escl_res[0] else None
+        escl_ok = bool(escl_res[0] and escl_caps and escl_caps.version)
+
+        probe_frame = build_ipp_get_capabilities(self._settings.ipp_url)
+        try:
+            response, transport_url = await self._forward_ipp_frame(probe_frame, self._settings.default_timeout_sec)
+        except PrinterGatewayError as exc:
+            return OsDiagnosticsResponse(
+                ipp_reachable=False,
+                ipp_transport=self._settings.ipp_url,
+                escl_reachable=escl_ok,
+                escl_version=escl_caps.version if escl_caps else "",
+                public_ipp_port=self._settings.public_ipp_port,
+                error=str(exc),
+            )
+
+        body = response.content
+        if response.status_code == 200 and body and public_host:
+            ipp_netloc, ipps_netloc, http_scheme, http_netloc = _resolve_public_netlocs(
+                public_host, public_scheme, self._settings.public_ipp_port
+            )
+            body = rewrite_ipp_response_uris(
+                body,
+                self._settings.printer_host,
+                ipp_netloc,
+                ipps_netloc,
+                http_scheme,
+                http_netloc,
+            )
+
+        if response.status_code != 200 or not body:
+            return OsDiagnosticsResponse(
+                ipp_reachable=False,
+                ipp_transport=transport_url,
+                escl_reachable=escl_ok,
+                escl_version=escl_caps.version if escl_caps else "",
+                public_ipp_port=self._settings.public_ipp_port,
+                error=f"Printer IPP returned HTTP {response.status_code}.",
+            )
+
+        parsed = parse_ipp_capabilities(body)
+        code = int(parsed["status_code"])
+        return OsDiagnosticsResponse(
+            ipp_reachable=code <= 0x0002,
+            ipp_status_hex=f"0x{code:04x}",
+            ipp_status_name=str(parsed["status_name"]),
+            ipp_transport=transport_url,
+            make_and_model=str(parsed["make_and_model"]),
+            airprint_ready=bool(parsed["airprint_ready"]),
+            everywhere_ready=bool(parsed["everywhere_ready"]),
+            ipp_versions=list(parsed["ipp_versions"]),
+            document_formats=list(parsed["document_formats"]),
+            urf_supported=list(parsed["urf_supported"]),
+            rewritten_printer_uris=list(parsed["printer_uris"]),
+            rewritten_icons=list(parsed["printer_icons"]),
+            rewritten_strings_uri=str(parsed["strings_uri"]),
+            escl_reachable=escl_ok,
+            escl_version=escl_caps.version if escl_caps else "",
+            public_ipp_port=self._settings.public_ipp_port,
+        )
+
+    async def _forward_ipp_frame(
+        self, frame: bytes, timeout: float
+    ) -> tuple[httpx.Response, str]:
+        """Send an IPP binary frame, automatically falling back to HTTPS/IPPS on 426/3xx or HTTP error."""
+        primary_url = self._settings.ipp_url
+        primary_frame = rewrite_ipp_printer_uri(frame, primary_url)
+        fallback_url = f"https://{self._settings.printer_host}:{self._settings.printer_port}/ipp/print"
+        can_fallback = self._settings.printer_ipp_scheme == "http" and fallback_url != primary_url
+        try:
+            response = await self._send_request(
+                "POST", primary_url, primary_frame, "application/ipp", timeout, follow_redirects=False
+            )
+        except PrinterGatewayError:
+            if not can_fallback:
+                raise
+            logger.info("Plain HTTP IPP failed; falling back to %s", fallback_url)
+            fb_frame = rewrite_ipp_printer_uri(frame, fallback_url)
+            fb_res = await self._send_request(
+                "POST", fallback_url, fb_frame, "application/ipp", timeout, follow_redirects=False
+            )
+            return fb_res, fallback_url
+
+        if can_fallback and response.status_code in (301, 302, 307, 308, 426):
+            logger.info("Printer returned HTTP %s on %s; retrying via %s", response.status_code, primary_url, fallback_url)
+            fb_frame = rewrite_ipp_printer_uri(frame, fallback_url)
+            fb_res = await self._send_request(
+                "POST", fallback_url, fb_frame, "application/ipp", timeout, follow_redirects=False
+            )
+            return fb_res, fallback_url
+        return response, primary_url
 
     async def fetch_raw_endpoint(self, path: str) -> RawEndpointResponse:
         """Fetch raw response from any local printer path for diagnostics/reversing."""
@@ -503,7 +701,7 @@ class HpPrinterGateway:
     async def _query_ipp_state(self) -> dict[str, object]:
         try:
             frame = build_ipp_get_printer_state(self._settings.ipp_url)
-            res = await self._send_request("POST", self._settings.ipp_url, frame, "application/ipp", 5.0)
+            res, _ = await self._forward_ipp_frame(frame, 5.0)
             return parse_ipp_printer_state(res.content) if res.status_code == 200 else self._empty_ipp_state()
         except PrinterGatewayError:
             return self._empty_ipp_state()
@@ -511,7 +709,7 @@ class HpPrinterGateway:
     async def _query_ipp_jobs(self) -> list[IppJobInfo]:
         try:
             frame = build_ipp_get_jobs(self._settings.ipp_url)
-            res = await self._send_request("POST", self._settings.ipp_url, frame, "application/ipp", 5.0)
+            res, _ = await self._forward_ipp_frame(frame, 5.0)
             return parse_ipp_jobs(res.content) if res.status_code == 200 else []
         except PrinterGatewayError:
             return []
@@ -536,6 +734,7 @@ class HpPrinterGateway:
         targets: tuple[tuple[str, str], ...],
         results: list[tuple[str, str | None]],
         baselines: dict[str, VirtualInkBaseline],
+        dismissed: DismissedAlertsState,
     ) -> DashboardResponse:
         bodies = {path: body for (_, path), (body, _) in zip(targets, results)}
         snapshots = {path: body for path, body in bodies.items() if body}
@@ -557,6 +756,8 @@ class HpPrinterGateway:
             usage=parse_usage(usage_xml),
             scanner=parse_scanner_state(bodies["/eSCL/ScannerStatus"]),
             capabilities=parse_scanner_capabilities(bodies["/eSCL/ScannerCapabilities"]),
+            dismissed_alerts=dismissed,
+            public_ipp_port=self._settings.public_ipp_port,
             raw_snapshots=snapshots,
             errors=errors,
         )
@@ -681,12 +882,21 @@ class HpPrinterGateway:
         return (response.text, None) if response.status_code == 200 else ("", f"{path}: HTTP {response.status_code}")
 
     async def _send_request(
-        self, method: str, url: str, content: bytes | None, content_type: str | None, timeout: float
+        self,
+        method: str,
+        url: str,
+        content: bytes | None,
+        content_type: str | None,
+        timeout: float,
+        follow_redirects: bool | None = None,
     ) -> httpx.Response:
         headers = {"Content-Type": content_type} if content_type else {}
+        kwargs: dict[str, object] = {"content": content, "headers": headers, "timeout": timeout}
+        if follow_redirects is not None:
+            kwargs["follow_redirects"] = follow_redirects
         try:
             async with self._throttle:
-                return await self._client.request(method, url, content=content, headers=headers, timeout=timeout)
+                return await self._client.request(method, url, **kwargs)  # type: ignore[arg-type]
         except httpx.HTTPError as exc:
             raise PrinterGatewayError(f"Printer request failed ({url}): {exc}") from exc
 
@@ -741,4 +951,62 @@ def _detect_scanner_lid_open(
         if any(k in lower for k in ("cover", "lid", "door", "hatch", "platen", "interlock")):
             return True
     return False
-    
+
+
+def _decompress_ipp_body(raw_body: bytes, content_encoding: str | None) -> bytes:
+    """Decompress gzip/deflate IPP frames sent by macOS CUPS before URI rewriting."""
+    if not raw_body or not content_encoding:
+        return raw_body
+    encoding = content_encoding.split(",")[0].strip().lower()
+    if encoding in ("gzip", "x-gzip"):
+        try:
+            return gzip.decompress(raw_body)
+        except OSError as exc:
+            raise PrinterValidationError("Invalid gzip-compressed IPP payload.") from exc
+    if encoding == "deflate":
+        try:
+            return zlib.decompress(raw_body)
+        except zlib.error as exc:
+            raise PrinterValidationError("Invalid deflate-compressed IPP payload.") from exc
+    return raw_body
+
+
+def _extract_bare_host(netloc: str) -> str:
+    """Extract hostname without port from a Host header (handles IPv6 brackets)."""
+    cleaned = netloc.strip()
+    if cleaned.startswith("["):
+        end = cleaned.find("]")
+        return cleaned[: end + 1] if end != -1 else cleaned
+    return cleaned.split(":", 1)[0]
+
+
+def _resolve_public_netlocs(
+    public_host: str, public_scheme: str, public_ipp_port: int
+) -> tuple[str, str, str, str]:
+    """Compute proxy netlocs for ipp://, ipps://, and http(s):// URIs in IPP responses."""
+    cleaned = public_host.strip()
+    bare_host = _extract_bare_host(cleaned)
+    scheme = "https" if public_scheme.lower() == "https" else "http"
+    if scheme == "https":
+        ipp_netloc = f"{bare_host}:{public_ipp_port}"
+        ipps_netloc = cleaned
+    else:
+        ipp_netloc = cleaned if ":" in cleaned else f"{bare_host}:{public_ipp_port}"
+        ipps_netloc = bare_host
+    return ipp_netloc, ipps_netloc, scheme, cleaned
+
+
+def _rewrite_escl_xml_host(
+    xml_bytes: bytes, printer_host: str, public_scheme: str, public_host: str
+) -> bytes:
+    """Rewrite printer-hosted HTTP/HTTPS URLs (e.g., IconURI) inside eSCL XML responses."""
+    if not printer_host or not public_host:
+        return xml_bytes
+    try:
+        text = xml_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        return xml_bytes
+    scheme = "https" if public_scheme.lower() == "https" else "http"
+    pattern = re.compile(rf"https?://{re.escape(printer_host)}(?::\d+)?(?=/|<)", re.IGNORECASE)
+    updated = pattern.sub(f"{scheme}://{public_host}", text)
+    return updated.encode("utf-8")

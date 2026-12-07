@@ -16,6 +16,7 @@ docker run -d \
   --network hp_internal \
   --network-alias backend \
   --env-file /share/hp_officejet_8020/.env \
+  -e PUBLIC_IPP_PORT="${IPP_PORT:-6310}" \
   -e DATA_DIR="/app/data" \
   -v hp_data:/app/data \
   ghcr.io/leolion3/hp_officejet_8020-backend:latest

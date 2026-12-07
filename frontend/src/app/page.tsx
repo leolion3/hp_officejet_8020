@@ -1,21 +1,35 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { AdminLockCard } from "@/components/AdminLockCard";
 import { ConnectDevicesCard } from "@/components/ConnectDevicesCard";
 import { LiveStatusBar } from "@/components/LiveStatusBar";
 import { LogsJobsPanel } from "@/components/LogsJobsPanel";
 import { MaintenancePanel } from "@/components/MaintenancePanel";
 import { NetworkSecurityPanel } from "@/components/NetworkSecurityPanel";
-import { OverviewPanel } from "@/components/OverviewPanel";
+import { buildAlertKey, OverviewPanel } from "@/components/OverviewPanel";
 import { PrintDialogCard } from "@/components/PrintDialogCard";
 import { RawInspectorCard } from "@/components/RawInspectorCard";
 import { ScanStudioCard } from "@/components/ScanStudioCard";
 import { SystemDetailsPanel } from "@/components/SystemDetailsPanel";
-import { TAB_META, TopBar, type WorkspaceTab } from "@/components/TopBar";
+import { ADMIN_TABS, TAB_META, TopBar, type WorkspaceTab } from "@/components/TopBar";
 import { controlApi } from "@/lib/controlApi";
 import { printerApi } from "@/lib/printerApi";
 import type { ControlSnapshot } from "@/types/control";
-import type { DashboardData, LiveStatusData, QuietModePayload, VirtualInkCalibratePayload } from "@/types/printer";
+import type {
+  AdminAuthStatus,
+  DashboardData,
+  LiveStatusData,
+  QuietModePayload,
+  VirtualInkCalibratePayload,
+} from "@/types/printer";
+
+const INITIAL_ADMIN_AUTH: AdminAuthStatus = {
+  lock_enabled: false,
+  authenticated: true,
+  credentials_configured: false,
+  username_hint: "admin",
+};
 
 const MAX_SPLIT_TABS = 3;
 
@@ -124,6 +138,8 @@ const INITIAL_DASHBOARD: DashboardData = {
     contrast: { min: 0, max: 2000, normal: 1000 },
     threshold: { min: 0, max: 255, normal: 128 },
   },
+  dismissed_alerts: { categories: [], alerts: [] },
+  public_ipp_port: 631,
   raw_snapshots: {},
   errors: [],
 };
@@ -131,6 +147,7 @@ const INITIAL_DASHBOARD: DashboardData = {
 export default function HomePage() {
   const [dashboard, setDashboard] = useState<DashboardData>(INITIAL_DASHBOARD);
   const [controlSnapshot, setControlSnapshot] = useState<ControlSnapshot | null>(null);
+  const [adminAuth, setAdminAuth] = useState<AdminAuthStatus>(INITIAL_ADMIN_AUTH);
   const [liveStatus, setLiveStatus] = useState<LiveStatusData | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -147,17 +164,27 @@ export default function HomePage() {
     setFetchError("");
     setControlError("");
     try {
-      const [dashRes, ctrlRes] = await Promise.allSettled([
-        printerApi.getDashboard(),
-        controlApi.getSnapshot(),
-      ]);
+      const authStatus = await printerApi
+        .getAdminAuthStatus()
+        .catch(() => INITIAL_ADMIN_AUTH);
+      setAdminAuth(authStatus);
+      const isLockedOut = authStatus.lock_enabled && !authStatus.authenticated;
+
+      const dashPromise = printerApi.getDashboard();
+      const ctrlPromise = isLockedOut
+        ? Promise.resolve<ControlSnapshot | null>(null)
+        : controlApi.getSnapshot();
+
+      const [dashRes, ctrlRes] = await Promise.allSettled([dashPromise, ctrlPromise]);
       if (dashRes.status === "fulfilled") {
         setDashboard(dashRes.value);
       } else {
         const err = dashRes.reason;
         setFetchError(err instanceof Error ? err.message : String(err));
       }
-      if (ctrlRes.status === "fulfilled") {
+      if (isLockedOut) {
+        setControlSnapshot(null);
+      } else if (ctrlRes.status === "fulfilled") {
         setControlSnapshot(ctrlRes.value);
       } else {
         const err = ctrlRes.reason;
@@ -167,6 +194,28 @@ export default function HomePage() {
       setLoading(false);
     }
   }, []);
+
+  async function handleAdminUnlock(username: string, password: string) {
+    const nextAuth = await printerApi.loginAdmin(username, password);
+    setAdminAuth(nextAuth);
+    await syncAll();
+  }
+
+  async function handleLockAdmin() {
+    try {
+      const nextAuth = await printerApi.logoutAdmin();
+      setAdminAuth(nextAuth);
+      setControlSnapshot(null);
+      setDashboard((prev) => ({ ...prev, raw_snapshots: {} }));
+    } catch {
+      // Ignore logout failure
+    }
+  }
+
+  async function handleToggleAdminLock(enabled: boolean) {
+    const nextAuth = await printerApi.setAdminLock(enabled);
+    setAdminAuth(nextAuth);
+  }
 
   useEffect(() => {
     void syncAll();
@@ -240,6 +289,16 @@ export default function HomePage() {
     setDashboard((prev) => ({ ...prev, consumables }));
   }
 
+  async function handleDismissAlert(kind: "category" | "alert", key: string) {
+    const dismissed_alerts = await printerApi.dismissAlert(kind, key);
+    setDashboard((prev) => ({ ...prev, dismissed_alerts }));
+  }
+
+  async function handleRestoreAlerts(kind?: "category" | "alert", key?: string) {
+    const dismissed_alerts = await printerApi.restoreAlerts(kind, key);
+    setDashboard((prev) => ({ ...prev, dismissed_alerts }));
+  }
+
   function quickToggleQuiet() {
     const dev = dashboard.device;
     void saveQuietMode({
@@ -252,22 +311,40 @@ export default function HomePage() {
 
   const errors = fetchError ? [fetchError, ...dashboard.errors] : dashboard.errors;
   const snapshotCount = Object.keys(dashboard.raw_snapshots).length;
+  const dismissedAlertKeys = new Set(dashboard.dismissed_alerts?.alerts ?? []);
+  const visibleAlertCount = dashboard.status.alerts.filter(
+    (alert) => !dismissedAlertKeys.has(buildAlertKey(alert))
+  ).length;
+  const isAdminLocked = adminAuth.lock_enabled && !adminAuth.authenticated;
+  const isOnline = !fetchError && Boolean(dashboard.fetched_at);
   const isMultiPane = activeTabs.length > 1;
   const mainGridClass = resolveWorkspaceGrid(activeTabs.length);
 
   function renderTabContent(tab: WorkspaceTab) {
+    if (isAdminLocked && ADMIN_TABS.has(tab)) {
+      return (
+        <AdminLockCard
+          usernameHint={adminAuth.username_hint}
+          sectionLabel={TAB_META[tab].label}
+          onUnlock={handleAdminUnlock}
+        />
+      );
+    }
     switch (tab) {
       case "overview":
         return (
           <OverviewPanel
             dashboard={dashboard}
-            isOnline={!fetchError && snapshotCount > 0}
+            isOnline={isOnline}
             errors={errors}
             compact={isMultiPane}
             liveScannerState={liveStatus?.scanner_state}
             liveAdfState={liveStatus?.adf_state}
+            canEditAdmin={!isAdminLocked}
             onCalibrateInk={calibrateVirtualInk}
             onClearVirtualInk={clearVirtualInk}
+            onDismissAlert={handleDismissAlert}
+            onRestoreAlerts={handleRestoreAlerts}
           />
         );
       case "system":
@@ -287,7 +364,14 @@ export default function HomePage() {
         );
       case "network":
         return controlSnapshot ? (
-          <NetworkSecurityPanel api={controlApi} snapshot={controlSnapshot} onRefresh={syncAll} />
+          <NetworkSecurityPanel
+            api={controlApi}
+            snapshot={controlSnapshot}
+            adminAuth={adminAuth}
+            onToggleAdminLock={handleToggleAdminLock}
+            onLockAdmin={handleLockAdmin}
+            onRefresh={syncAll}
+          />
         ) : (
           <LoadingPane error={controlError} onRetry={syncAll} />
         );
@@ -310,7 +394,13 @@ export default function HomePage() {
           />
         );
       case "connect":
-        return <ConnectDevicesCard model={dashboard.device.model} />;
+        return (
+          <ConnectDevicesCard
+            api={printerApi}
+            model={dashboard.device.model}
+            defaultIppPort={dashboard.public_ipp_port ?? 631}
+          />
+        );
       case "inspector":
         return <RawInspectorCard api={printerApi} rawSnapshots={dashboard.raw_snapshots} />;
     }
@@ -324,17 +414,19 @@ export default function HomePage() {
           device={dashboard.device}
           printerUrl={dashboard.printer_url}
           fetchedAt={dashboard.fetched_at}
-          isOnline={!fetchError && snapshotCount > 0}
+          isOnline={isOnline}
           loading={loading}
           pollSec={pollSec}
           activeTabs={activeTabs}
           multiTabMode={multiTabMode}
-          alertCount={dashboard.status.alerts.length}
+          alertCount={visibleAlertCount}
           snapshotCount={snapshotCount}
+          adminAuth={adminAuth}
           onPollChange={setPollSec}
           onRefresh={syncAll}
           onSelectTab={handleSelectTab}
           onToggleMultiTab={handleToggleMultiTab}
+          onLockAdmin={() => void handleLockAdmin()}
         />
 
         <LiveStatusBar
@@ -342,6 +434,7 @@ export default function HomePage() {
           connected={sseConnected}
           device={dashboard.device}
           quietBusy={quietBusy}
+          adminLocked={isAdminLocked}
           onQuickToggleQuiet={quickToggleQuiet}
         />
       </div>
@@ -376,7 +469,7 @@ export default function HomePage() {
       {/* Sticky Footer */}
       <footer className="shrink-0 border-t border-slate-800/80 bg-[#07090f]/90 backdrop-blur-md">
         <div className="mx-auto flex w-full max-w-[1720px] flex-wrap items-center justify-between gap-2 px-3 py-2 sm:px-6 text-[11px] text-slate-500">
-          <span className="font-mono truncate">
+          <span className="font-mono break-words">
             {dashboard.device.model} · Local Control &amp; IPP/eSCL Proxy
           </span>
           <a

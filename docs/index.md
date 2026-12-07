@@ -5,13 +5,14 @@ hide:
 
 <div class="hero-glass" markdown>
 
-# HP OfficeJet Pro 8020 Control
+# HP OfficeJet Pro 8020 Web Control
 
-A self-hosted, cloud-free replacement for HP's Embedded Web Server and HP Smart—combining a reactive local web cockpit with a transparent **IPP 2.0 & eSCL network proxy** for macOS, Windows, Linux, Android, and iOS.
+A fast, private, cloud-free replacement for HP Smart and the printer's slow built-in web page. Print, scan, check ink, and manage your printer from any phone, tablet, or computer on your home network—with **no HP account, no cloud, and no subscriptions**.
 
 <div class="hero-actions" markdown="span">
-[Get Started](getting-started/installation.md){ .md-button .md-button--primary }
-[OS Network Setup](guides/os-setup.md){ .md-button }
+[Everyday Guide](guides/web-ui.md){ .md-button .md-button--primary }
+[Install & Deploy](getting-started/installation.md){ .md-button }
+[Connect Your Devices](guides/os-setup.md){ .md-button }
 [GitHub Repo](https://github.com/leolion3/hp_officejet_8020){ .md-button }
 </div>
 
@@ -21,44 +22,53 @@ A self-hosted, cloud-free replacement for HP's Embedded Web Server and HP Smart�
 
 ---
 
-## Core Capabilities
+## Why Use This Instead of HP Smart?
 
 <div class="grid cards" markdown>
 
--   :material-printer-check:{ .lg .middle } **Full IPP 2.0 Print Dialog**
+-   :material-printer-check:{ .lg .middle } **Print Anything with a Live Preview**
 
     ---
 
-    Paper size, paper type, duplex binding, quality, scaling, PDF page-range slicing, and automatic PNG/WebP/BMP → JPEG transcoding to eliminate `IPP 0x040a` rejections.
+    Drop in a PDF or photo, zoom in to inspect every page, check how black-and-white looks, pick specific page numbers (`1-3,5`), and print straight from your browser.
 
--   :material-scanner:{ .lg .middle } **Platen & Multi-Page ADF Scan Studio**
-
-    ---
-
-    Hardware-aware Flatbed (up to `1200 PPI`) and 35-sheet ADF (up to `300 PPI`) scanning with brightness/contrast/threshold sliders, region presets, and edge-detection auto-crop.
-
--   :material-lan-connect:{ .lg .middle } **OS-Native IPP & eSCL Proxy**
+-   :material-book-open-page-variant:{ .lg .middle } **Effortless Double-Sided Scanning**
 
     ---
 
-    Add the Docker server directly on macOS, Windows, Linux, Android, and iOS in place of the printer—ideal for cross-subnet setups and WAN-isolated printers.
+    Turn the single-sided top document feeder into a guided double-sided scanner. Scan the fronts, drop the stack back in for the backs, and get one neatly ordered PDF.
 
--   :material-pulse:{ .lg .middle } **Synchronous Live Status (SSE)**
-
-    ---
-
-    Streams real-time IPP print queue state, eSCL scanner activity, ADF paper sensor status, and a one-click **Quiet Print Mode** toggle over Server-Sent Events.
-
--   :material-wrench-cog:{ .lg .middle } **Full LEDM & CDM Control Plane**
+-   :material-scanner:{ .lg .middle } **Walk-Up Auto-Scan & Multi-Page Glass**
 
     ---
 
-    Printhead cleaning L1–L3, alignment, tray settings, persistent print/copy defaults, network protocols, firmware update locks, walk-up scan targets, and hardware logs.
+    Remembers your favorite settings automatically. Drop paper in the top feeder to scan hands-free—or scan books on the glass by simply opening and closing the lid.
 
--   :material-shield-lock:{ .lg .middle } **Zero-Touch HTTPS & Multi-Arch**
+-   :material-file-document-edit:{ .lg .middle } **Fix & Reorder Pages Before Saving**
 
     ---
 
-    Automatic SAN-enabled self-signed TLS certificates persisted in a Docker volume, with multi-arch `linux/amd64` and `linux/arm64` images published to GHCR.
+    Review your scanned PDF right in the browser before downloading. Drag pages into order, rotate sideways sheets, or delete blank pages in seconds.
+
+-   :material-water-percent:{ .lg .middle } **Ink Tracking for Any Cartridge**
+
+    ---
+
+    Track remaining ink accurately whether you use genuine HP cartridges, refills, or third-party generic ink—even when the printer itself refuses to show a level.
+
+-   :material-cellphone-link:{ .lg .middle } **Works on Phones, Macs, Windows & Linux**
+
+    ---
+
+    Use the mobile-friendly web app from any browser, or add the server directly to macOS, Windows, Linux, Android, and iPhone without installing HP drivers.
 
 </div>
+
+---
+
+## Quick Navigation
+
+- **New here?** Start with the [Everyday Guide](guides/web-ui.md) to see how printing, scanning, and ink tracking work.
+- **Ready to set it up?** Follow [Installation](getting-started/installation.md) (works on Home Assistant, Raspberry Pi, NAS, Linux, or macOS).
+- **Adding your phone or laptop?** See [Connecting Your Devices](guides/os-setup.md).
+- **Developer or power user?** Jump straight to [Architecture & Protocols](reference/architecture.md) and the full [API Reference](reference/api.md).

@@ -5,8 +5,9 @@ import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import {
   loadPdfDocument,
   parsePageRangeSet,
-  renderPdfPageToCanvas,
+  renderPdfPageResponsive,
   renderPdfThumbnailDataUrl,
+  type PdfZoomMode,
 } from "@/lib/pdfjs";
 
 interface PdfPreviewPaneProps {
@@ -28,6 +29,11 @@ export function PdfPreviewPane({
   const [numPages, setNumPages] = useState(0);
   const [currentPage, setCurrentPage] = useState(1);
   const [thumbnails, setThumbnails] = useState<Record<number, string>>({});
+  const [zoomMode, setZoomMode] = useState<PdfZoomMode>("fit-page");
+  const [customScale, setCustomScale] = useState(1.0);
+  const [effectiveScale, setEffectiveScale] = useState(1.0);
+  const [zoomPercent, setZoomPercent] = useState(100);
+  const [stageSize, setStageSize] = useState({ width: 420, height: 520 });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -39,6 +45,31 @@ export function PdfPreviewPane({
     [pageRange, numPages]
   );
 
+  // Measure preview stage responsively so default fit-page adapts to screen & document size
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof window === "undefined") return;
+
+    const measure = () => {
+      const targetHeight = Math.max(360, Math.min(680, Math.round(window.innerHeight * 0.56)));
+      const nextWidth = Math.max(240, el.clientWidth - 24);
+      setStageSize((prev) =>
+        Math.abs(prev.width - nextWidth) > 4 || Math.abs(prev.height - targetHeight) > 8
+          ? { width: nextWidth, height: targetHeight }
+          : prev
+      );
+    };
+
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, []);
+
   // Load PDF document when blob changes
   useEffect(() => {
     let cancelled = false;
@@ -49,6 +80,7 @@ export function PdfPreviewPane({
     setNumPages(0);
     setCurrentPage(1);
     setThumbnails({});
+    setZoomMode("fit-page");
 
     void loadPdfDocument(file)
       .then((pdf) => {
@@ -74,20 +106,27 @@ export function PdfPreviewPane({
     };
   }, [file, onPageCount]);
 
-  // Render active page into main canvas
+  // Render active page at smart responsive zoom
   useEffect(() => {
     if (!doc || !canvasRef.current || currentPage < 1 || currentPage > doc.numPages) return;
     let cancelled = false;
     renderTaskRef.current?.cancel();
-    const width = Math.max(240, Math.min(540, (containerRef.current?.clientWidth || 380) - 24));
 
-    void renderPdfPageToCanvas(doc, currentPage, canvasRef.current, width, 0)
-      .then((task) => {
+    void renderPdfPageResponsive(doc, currentPage, canvasRef.current, {
+      availWidth: stageSize.width,
+      availHeight: stageSize.height,
+      zoomMode,
+      customScale,
+      extraRotation: 0,
+    })
+      .then(({ task, metrics }) => {
         if (cancelled) {
           task.cancel();
           return;
         }
         renderTaskRef.current = task;
+        setEffectiveScale(metrics.scale);
+        setZoomPercent(metrics.zoomPercent);
         return task.promise;
       })
       .catch(() => {
@@ -98,7 +137,7 @@ export function PdfPreviewPane({
       cancelled = true;
       renderTaskRef.current?.cancel();
     };
-  }, [doc, currentPage]);
+  }, [doc, currentPage, stageSize, zoomMode, customScale]);
 
   // Render lightweight thumbnails sequentially for multi-page PDFs (up to first 40 pages)
   useEffect(() => {
@@ -126,70 +165,123 @@ export function PdfPreviewPane({
     };
   }, [doc]);
 
+  function stepZoom(factor: number) {
+    const next = Math.max(0.25, Math.min(3.5, Number((effectiveScale * factor).toFixed(3))));
+    setCustomScale(next);
+    setZoomMode("custom");
+  }
+
   const currentExcluded = includedPages !== null && !includedPages.has(currentPage);
 
   return (
-    <div className="flex flex-col rounded-xl border border-slate-800 bg-slate-950/80 overflow-hidden min-w-0">
-      {/* Header Bar */}
+    <div className="flex flex-col rounded-xl border border-slate-800 bg-slate-950/80 min-w-0">
+      {/* Header & Zoom Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-3 py-2 text-xs">
-        <span className="inline-flex items-center gap-1.5 font-medium text-slate-300">
+        <span className="inline-flex flex-wrap items-center gap-1.5 font-medium text-slate-300">
           <i className="fa-solid fa-file-pdf text-sky-400" />
           <span>{title}</span>
           {numPages > 0 && (
-            <span className="font-mono text-[11px] text-slate-500">
+            <span className="font-mono text-[11px] text-slate-400">
               ({includedPages ? `${includedPages.size}/${numPages}` : numPages}p)
             </span>
           )}
         </span>
 
-        {numPages > 1 && (
-          <div className="flex items-center gap-1 font-mono text-[11px]">
+        <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+          {/* Zoom Controls */}
+          <div className="inline-flex items-center rounded-lg border border-slate-700 bg-slate-900 overflow-hidden">
             <button
               type="button"
-              disabled={currentPage <= 1}
-              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-              className="rounded-md border border-slate-700 bg-slate-900 hover:border-sky-500/50 disabled:opacity-35 px-2 py-0.5 text-slate-200"
-              aria-label="Previous page"
+              onClick={() => stepZoom(0.8)}
+              className="px-2 py-0.5 text-slate-200 hover:bg-slate-800"
+              title="Zoom out"
+              aria-label="Zoom out"
             >
-              <i className="fa-solid fa-chevron-left text-[10px]" />
+              <i className="fa-solid fa-minus text-[10px]" />
             </button>
-            <span className="px-1.5 text-slate-300">
-              {currentPage} / {numPages}
-            </span>
             <button
               type="button"
-              disabled={currentPage >= numPages}
-              onClick={() => setCurrentPage((p) => Math.min(numPages, p + 1))}
-              className="rounded-md border border-slate-700 bg-slate-900 hover:border-sky-500/50 disabled:opacity-35 px-2 py-0.5 text-slate-200"
-              aria-label="Next page"
+              onClick={() => setZoomMode("fit-page")}
+              className="border-x border-slate-700 px-2 py-0.5 text-[10px] text-sky-300 hover:bg-slate-800"
+              title="Reset to Fit Page"
             >
-              <i className="fa-solid fa-chevron-right text-[10px]" />
+              {zoomPercent}%
+            </button>
+            <button
+              type="button"
+              onClick={() => stepZoom(1.25)}
+              className="px-2 py-0.5 text-slate-200 hover:bg-slate-800"
+              title="Zoom in"
+              aria-label="Zoom in"
+            >
+              <i className="fa-solid fa-plus text-[10px]" />
             </button>
           </div>
-        )}
+
+          <button
+            type="button"
+            onClick={() => setZoomMode(zoomMode === "fit-page" ? "fit-width" : "fit-page")}
+            className={`rounded-lg border px-2 py-0.5 text-[10px] transition ${
+              zoomMode !== "custom"
+                ? "border-sky-500/50 bg-sky-500/15 text-sky-200"
+                : "border-slate-700 bg-slate-900 text-slate-300 hover:border-sky-500/50"
+            }`}
+            title={zoomMode === "fit-page" ? "Switch to Fit Width" : "Switch to Fit Full Page"}
+          >
+            {zoomMode === "fit-page" ? "Fit Page" : zoomMode === "fit-width" ? "Fit Width" : "Fit"}
+          </button>
+
+          {numPages > 1 && (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                disabled={currentPage <= 1}
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                className="rounded-md border border-slate-700 bg-slate-900 hover:border-sky-500/50 disabled:opacity-35 px-2 py-0.5 text-slate-200"
+                aria-label="Previous page"
+              >
+                <i className="fa-solid fa-chevron-left text-[10px]" />
+              </button>
+              <span className="px-1 text-slate-300">
+                {currentPage}/{numPages}
+              </span>
+              <button
+                type="button"
+                disabled={currentPage >= numPages}
+                onClick={() => setCurrentPage((p) => Math.min(numPages, p + 1))}
+                className="rounded-md border border-slate-700 bg-slate-900 hover:border-sky-500/50 disabled:opacity-35 px-2 py-0.5 text-slate-200"
+                aria-label="Next page"
+              >
+                <i className="fa-solid fa-chevron-right text-[10px]" />
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* Main Canvas Stage */}
+      {/* Main Canvas Stage (uncropped in Fit Page; smooth scroll in Fit Width / Custom Zoom) */}
       <div
         ref={containerRef}
-        className="relative flex min-h-[240px] max-h-[420px] items-center justify-center overflow-auto bg-[#05070c] p-3"
+        className={`relative flex overflow-auto bg-[#05070c] p-3 ${
+          zoomMode === "fit-page" ? "min-h-[340px]" : "h-[60dvh] min-h-[360px] max-h-[760px]"
+        }`}
       >
         {loading && (
-          <div className="flex items-center gap-2 font-mono text-xs text-slate-400">
+          <div className="m-auto flex items-center gap-2 font-mono text-xs text-slate-400">
             <i className="fa-solid fa-spinner fa-spin text-sky-400" />
             <span>Rendering PDF preview...</span>
           </div>
         )}
         {error && (
-          <div className="font-mono text-xs text-rose-300 text-center px-3 break-words">
+          <div className="m-auto font-mono text-xs text-rose-300 text-center px-3 break-words">
             {error}
           </div>
         )}
         {!loading && !error && (
-          <div className="relative inline-block shadow-2xl">
+          <div className="relative m-auto shrink-0 shadow-2xl">
             <canvas
               ref={canvasRef}
-              className={`max-w-full h-auto rounded-sm transition ${
+              className={`block rounded-sm transition ${
                 monochrome ? "grayscale" : ""
               } ${currentExcluded ? "opacity-35" : ""}`}
             />
@@ -204,9 +296,9 @@ export function PdfPreviewPane({
         )}
       </div>
 
-      {/* Multi-page Thumbnail Rail */}
+      {/* Multi-page Thumbnail Strip */}
       {numPages > 1 && (
-        <div className="flex gap-2 overflow-x-auto border-t border-slate-800 bg-slate-950/90 p-2.5">
+        <div className="flex flex-wrap gap-2 border-t border-slate-800 bg-slate-950/90 p-2.5 max-h-[190px] overflow-y-auto">
           {Array.from({ length: numPages }, (_, idx) => idx + 1).map((pageNum) => {
             const active = pageNum === currentPage;
             const excluded = includedPages !== null && !includedPages.has(pageNum);
@@ -216,18 +308,18 @@ export function PdfPreviewPane({
                 key={pageNum}
                 type="button"
                 onClick={() => setCurrentPage(pageNum)}
-                className={`group relative shrink-0 flex flex-col items-center gap-1 rounded-lg border p-1 transition ${
+                className={`group relative flex flex-col items-center gap-1 rounded-lg border p-1 transition ${
                   active
                     ? "border-sky-400 bg-sky-500/15"
                     : "border-slate-800 bg-slate-900/70 hover:border-slate-600"
                 } ${excluded ? "opacity-40" : ""}`}
               >
-                <div className="flex h-16 w-12 items-center justify-center overflow-hidden rounded bg-white">
+                <div className="flex h-16 w-12 items-center justify-center rounded bg-white p-0.5">
                   {thumb ? (
                     <img
                       src={thumb}
                       alt={`Page ${pageNum}`}
-                      className={`h-full w-full object-contain ${monochrome ? "grayscale" : ""}`}
+                      className={`max-h-full max-w-full object-contain ${monochrome ? "grayscale" : ""}`}
                     />
                   ) : (
                     <span className="font-mono text-[10px] text-slate-400">{pageNum}</span>

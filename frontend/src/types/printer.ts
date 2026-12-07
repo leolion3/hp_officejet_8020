@@ -209,6 +209,31 @@ export interface ScannerState {
   recent_jobs: ScanJobInfo[];
 }
 
+export interface DismissedAlertsState {
+  categories: string[];
+  alerts: string[];
+}
+
+export interface OsDiagnosticsData {
+  ipp_reachable: boolean;
+  ipp_status_hex: string;
+  ipp_status_name: string;
+  ipp_transport: string;
+  make_and_model: string;
+  airprint_ready: boolean;
+  everywhere_ready: boolean;
+  ipp_versions: string[];
+  document_formats: string[];
+  urf_supported: string[];
+  rewritten_printer_uris: string[];
+  rewritten_icons: string[];
+  rewritten_strings_uri: string;
+  escl_reachable: boolean;
+  escl_version: string;
+  public_ipp_port: number;
+  error: string;
+}
+
 export interface DashboardData {
   printer_url: string;
   fetched_at: string;
@@ -219,6 +244,8 @@ export interface DashboardData {
   usage: UsageMetrics;
   scanner: ScannerState;
   capabilities: ScannerCapabilities;
+  dismissed_alerts?: DismissedAlertsState;
+  public_ipp_port?: number;
   raw_snapshots: Record<string, string>;
   errors: string[];
 }
@@ -279,6 +306,13 @@ export interface FlatbedSessionInfo {
 export interface PdfPageOperation {
   page_index: number;
   rotation: 0 | 90 | 180 | 270;
+}
+
+export interface AdminAuthStatus {
+  lock_enabled: boolean;
+  authenticated: boolean;
+  credentials_configured: boolean;
+  username_hint: string;
 }
 
 export interface ScanJobOptions {

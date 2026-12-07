@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 
+from app.admin_auth import require_admin_access
 from app.control_gateway import PrinterControlGateway
 from app.control_schemas import (
     ActionResult,
@@ -20,7 +21,11 @@ from app.control_schemas import (
     WalkupCreateRequest,
 )
 
-control_router = APIRouter(prefix="/api/control", tags=["control"])
+control_router = APIRouter(
+    prefix="/api/control",
+    tags=["control"],
+    dependencies=[Depends(require_admin_access)],
+)
 
 
 def _ctrl(request: Request) -> PrinterControlGateway:

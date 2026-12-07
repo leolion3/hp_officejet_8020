@@ -3,10 +3,17 @@
 import { useState } from "react";
 import { OfficeJetVector } from "@/components/PrinterVectors";
 import type {
+  AlertEntry,
   ConsumableItem,
   DashboardData,
   VirtualInkCalibratePayload,
 } from "@/types/printer";
+
+export function buildAlertKey(alert: AlertEntry): string {
+  return [alert.alert_id, alert.color, alert.slot, alert.error_code]
+    .map((part) => (part || "").trim())
+    .join("|");
+}
 
 const INK_THEME: Record<string, { name: string; bar: string; ring: string }> = {
   C: { name: "Cyan", bar: "bg-cyan-400", ring: "border-cyan-500/30" },
@@ -22,8 +29,11 @@ interface OverviewPanelProps {
   compact?: boolean;
   liveScannerState?: string;
   liveAdfState?: string;
+  canEditAdmin?: boolean;
   onCalibrateInk: (station: string, payload: VirtualInkCalibratePayload) => Promise<void>;
   onClearVirtualInk: (station: string) => Promise<void>;
+  onDismissAlert: (kind: "category" | "alert", key: string) => Promise<void>;
+  onRestoreAlerts: (kind?: "category" | "alert", key?: string) => Promise<void>;
 }
 
 export function OverviewPanel({
@@ -33,17 +43,49 @@ export function OverviewPanel({
   compact = false,
   liveScannerState,
   liveAdfState,
+  canEditAdmin = true,
   onCalibrateInk,
   onClearVirtualInk,
+  onDismissAlert,
+  onRestoreAlerts,
 }: OverviewPanelProps) {
   const [usePhoto, setUsePhoto] = useState(false);
+  const [showDismissed, setShowDismissed] = useState(false);
+  const [dismissBusyKey, setDismissBusyKey] = useState("");
   const { device, consumables, status, usage, scanner } = dashboard;
+  const dismissedCategories = new Set(dashboard.dismissed_alerts?.categories ?? []);
+  const dismissedAlerts = new Set(dashboard.dismissed_alerts?.alerts ?? []);
+  const visibleCategories = status.categories.filter((cat) => !dismissedCategories.has(cat));
+  const hiddenCategories = status.categories.filter((cat) => dismissedCategories.has(cat));
+  const visibleAlerts = status.alerts.filter((alert) => !dismissedAlerts.has(buildAlertKey(alert)));
+  const hiddenAlerts = status.alerts.filter((alert) => dismissedAlerts.has(buildAlertKey(alert)));
+  const totalDismissedStored = dismissedCategories.size + dismissedAlerts.size;
+  const totalDismissedActive = hiddenCategories.length + hiddenAlerts.length;
   const inks = consumables.filter((c) => !c.is_printhead);
   const printheads = consumables.filter((c) => c.is_printhead);
   const effectiveScannerState = liveScannerState || scanner.scanner_state;
   const effectiveAdfState = liveAdfState || scanner.adf_state;
   const adfLoaded = effectiveAdfState.toLowerCase().includes("loaded");
   const ramUsedPct = computeRamPercent(device.memory_available_kb, device.memory_total_kb);
+
+  async function handleDismiss(kind: "category" | "alert", key: string) {
+    setDismissBusyKey(`${kind}:${key}`);
+    try {
+      await onDismissAlert(kind, key);
+    } finally {
+      setDismissBusyKey("");
+    }
+  }
+
+  async function handleRestore(kind?: "category" | "alert", key?: string) {
+    setDismissBusyKey(`restore:${kind ?? "all"}:${key ?? "all"}`);
+    try {
+      await onRestoreAlerts(kind, key);
+      if (!kind) setShowDismissed(false);
+    } finally {
+      setDismissBusyKey("");
+    }
+  }
 
   const topGridClass = compact
     ? "grid grid-cols-1 gap-4"
@@ -86,7 +128,7 @@ export function OverviewPanel({
                 sku={device.sku}
                 online={isOnline}
                 adfLoaded={adfLoaded}
-                hasAlerts={status.alerts.length > 0}
+                hasAlerts={visibleAlerts.length > 0}
               />
             )}
           </div>
@@ -129,6 +171,7 @@ export function OverviewPanel({
               <InkCartridgeCard
                 key={`${item.station || item.label}-${idx}`}
                 item={item}
+                canCalibrate={canEditAdmin}
                 onCalibrate={onCalibrateInk}
                 onClear={onClearVirtualInk}
               />
@@ -158,50 +201,169 @@ export function OverviewPanel({
           className={`${compact ? "" : "lg:col-span-2 xl:col-span-4"} rounded-2xl border border-slate-800 bg-slate-900/75 p-4 sm:p-5 flex flex-col justify-between`}
         >
           <div>
-            <h2 className="font-display text-sm font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-2 mb-3.5">
-              <i className="fa-solid fa-bell text-amber-400" />
-              Active Alerts &amp; State
-            </h2>
-
-            <div className="flex flex-wrap gap-1.5 mb-3">
-              {status.categories.map((cat) => (
-                <span
-                  key={cat}
-                  className="rounded-full border border-slate-700 bg-slate-800/80 px-2.5 py-0.5 text-xs text-slate-300"
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3.5">
+              <h2 className="font-display text-sm font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-2">
+                <i className="fa-solid fa-bell text-amber-400" />
+                Active Alerts &amp; State
+              </h2>
+              {totalDismissedStored > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowDismissed((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950/70 hover:border-slate-500 px-2 py-1 font-mono text-[10px] text-slate-400 hover:text-slate-200 transition"
                 >
-                  {humanize(cat)}
-                </span>
-              ))}
-            </div>
-
-            <div className="space-y-2">
-              {status.alerts.length === 0 ? (
-                <p className="text-xs text-emerald-400">No active hardware alerts.</p>
-              ) : (
-                status.alerts.map((alert, idx) => (
-                  <div
-                    key={`${alert.alert_id}-${idx}`}
-                    className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs flex items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <p className="font-semibold text-amber-200 truncate">{humanize(alert.alert_id)}</p>
-                      <p className="text-amber-300/75 mt-0.5 truncate">
-                        {[alert.color, alert.slot ? `Slot ${alert.slot}` : "", alert.error_code]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </p>
-                    </div>
-                    <span className="shrink-0 rounded-md bg-slate-950/60 px-2 py-0.5 font-mono text-[10px] text-amber-300">
-                      {alert.severity}
-                    </span>
-                  </div>
-                ))
+                  <i className={`fa-solid ${showDismissed ? "fa-eye-slash" : "fa-eye"} text-[9px]`} />
+                  <span>
+                    {totalDismissedActive > 0
+                      ? `${totalDismissedActive} dismissed`
+                      : `${totalDismissedStored} saved`}
+                  </span>
+                </button>
               )}
             </div>
+
+            {visibleCategories.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 mb-3">
+                {visibleCategories.map((cat) => (
+                  <span
+                    key={cat}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-800/80 pl-2.5 pr-1.5 py-0.5 text-xs text-slate-300"
+                  >
+                    <span className="break-words">{humanize(cat)}</span>
+                    <button
+                      type="button"
+                      disabled={dismissBusyKey === `category:${cat}`}
+                      onClick={() => void handleDismiss("category", cat)}
+                      title={`Dismiss "${humanize(cat)}" state`}
+                      aria-label={`Dismiss ${humanize(cat)} state`}
+                      className="rounded-full p-0.5 text-slate-500 hover:bg-slate-700 hover:text-slate-100 disabled:opacity-40 transition"
+                    >
+                      <i className="fa-solid fa-xmark text-[10px]" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <div className="space-y-2">
+              {visibleAlerts.length === 0 ? (
+                <p className="text-xs text-emerald-400">
+                  {hiddenAlerts.length > 0
+                    ? "All active hardware alerts dismissed."
+                    : "No active hardware alerts."}
+                </p>
+              ) : (
+                visibleAlerts.map((alert, idx) => {
+                  const key = buildAlertKey(alert);
+                  return (
+                    <div
+                      key={`${key}-${idx}`}
+                      className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="font-semibold text-amber-200 break-words">{humanize(alert.alert_id)}</p>
+                        <p className="text-amber-300/75 mt-0.5 break-words">
+                          {[alert.color, alert.slot ? `Slot ${alert.slot}` : "", alert.error_code]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="rounded-md bg-slate-950/60 px-2 py-0.5 font-mono text-[10px] text-amber-300">
+                          {alert.severity}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={dismissBusyKey === `alert:${key}`}
+                          onClick={() => void handleDismiss("alert", key)}
+                          title="Dismiss alert (persists across restarts)"
+                          aria-label={`Dismiss ${humanize(alert.alert_id)} alert`}
+                          className="rounded-md p-1 text-amber-300/70 hover:bg-amber-500/20 hover:text-amber-100 disabled:opacity-40 transition"
+                        >
+                          <i className="fa-solid fa-xmark text-[11px]" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {showDismissed && totalDismissedStored > 0 && (
+              <div className="mt-3 rounded-xl border border-slate-800 bg-slate-950/75 p-3 space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+                    Dismissed Items (Persisted)
+                  </span>
+                  <button
+                    type="button"
+                    disabled={Boolean(dismissBusyKey)}
+                    onClick={() => void handleRestore()}
+                    className="rounded-md border border-slate-700 bg-slate-900 hover:border-sky-500/50 px-2 py-0.5 text-[10px] font-medium text-sky-300 disabled:opacity-40 transition"
+                  >
+                    Restore All
+                  </button>
+                </div>
+
+                {(dashboard.dismissed_alerts?.categories ?? []).length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {(dashboard.dismissed_alerts?.categories ?? []).map((cat) => (
+                      <button
+                        key={`rest-cat-${cat}`}
+                        type="button"
+                        disabled={Boolean(dismissBusyKey)}
+                        onClick={() => void handleRestore("category", cat)}
+                        title="Click to restore state badge"
+                        className="inline-flex items-center gap-1.5 rounded-full border border-slate-700/80 bg-slate-900 hover:border-sky-500/50 px-2.5 py-0.5 text-[11px] text-slate-400 hover:text-slate-200 transition"
+                      >
+                        <i className="fa-solid fa-rotate-left text-[9px] text-sky-400" />
+                        <span className="break-words">{humanize(cat)}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {(dashboard.dismissed_alerts?.alerts ?? []).length > 0 && (
+                  <div className="space-y-1.5">
+                    {(dashboard.dismissed_alerts?.alerts ?? []).map((rawKey) => {
+                      const [idPart, colorPart, slotPart, codePart] = rawKey.split("|");
+                      const detail = [colorPart, slotPart ? `Slot ${slotPart}` : "", codePart]
+                        .filter(Boolean)
+                        .join(" · ");
+                      return (
+                        <div
+                          key={`rest-alert-${rawKey}`}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/80 px-2.5 py-1.5"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <span className="text-slate-300 break-words">
+                              {humanize(idPart || rawKey)}
+                            </span>
+                            {detail && (
+                              <span className="ml-1.5 font-mono text-[10px] text-slate-500 break-words">
+                                {detail}
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            disabled={Boolean(dismissBusyKey)}
+                            onClick={() => void handleRestore("alert", rawKey)}
+                            className="shrink-0 text-[10px] font-medium text-sky-400 hover:text-sky-300 disabled:opacity-40"
+                          >
+                            Restore
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {errors.length > 0 && (
-            <div className="mt-3 rounded-xl border border-rose-500/35 bg-rose-500/10 p-3 font-mono text-xs text-rose-300 space-y-1 break-words overflow-hidden">
+            <div className="mt-3 rounded-xl border border-rose-500/35 bg-rose-500/10 p-3 font-mono text-xs text-rose-300 space-y-1 break-words">
               {errors.map((err, idx) => (
                 <div key={`${idx}-${err}`}>{err}</div>
               ))}
@@ -239,10 +401,12 @@ export function OverviewPanel({
 
 function InkCartridgeCard({
   item,
+  canCalibrate,
   onCalibrate,
   onClear,
 }: {
   item: ConsumableItem;
+  canCalibrate: boolean;
   onCalibrate: (station: string, payload: VirtualInkCalibratePayload) => Promise<void>;
   onClear: (station: string) => Promise<void>;
 }) {
@@ -304,10 +468,10 @@ function InkCartridgeCard({
 
   return (
     <div className={`rounded-xl border ${theme.ring} bg-slate-950/70 p-3`}>
-      <div className="flex items-center justify-between gap-2 mb-1.5">
-        <div className="flex items-center gap-2 min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
           <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${theme.bar}`} />
-          <span className="text-sm font-semibold text-slate-100 truncate">{theme.name}</span>
+          <span className="text-sm font-semibold text-slate-100 break-words">{theme.name}</span>
           {item.product_number && (
             <span className="font-mono text-[10px] text-slate-500">{item.product_number}</span>
           )}
@@ -324,7 +488,7 @@ function InkCartridgeCard({
           <span className="font-mono text-sm font-semibold text-white">
             {unreported ? "N/A" : `${vg ? "~" : ""}${displayPct}%`}
           </span>
-          {item.station && (
+          {item.station && canCalibrate && (
             <button
               type="button"
               onClick={openEditor}
@@ -438,11 +602,13 @@ function HardwareBadge({
 }) {
   return (
     <div className="min-w-0 rounded-xl border border-slate-800 bg-slate-950/70 px-2.5 py-1.5">
-      <div className="text-[10px] uppercase tracking-wider text-slate-500 flex items-center gap-1">
+      <div className="text-[10px] uppercase tracking-wider text-slate-500 flex flex-wrap items-center gap-1">
         <i className={`fa-solid ${icon} text-sky-400/80 shrink-0`} />
-        <span className="truncate">{label}</span>
+        <span>{label}</span>
       </div>
-      <div className={`mt-0.5 text-slate-200 truncate ${mono ? "font-mono" : "font-medium"}`}>{value}</div>
+      <div className={`mt-0.5 text-slate-200 ${mono ? "font-mono break-all" : "font-medium break-words"}`}>
+        {value}
+      </div>
     </div>
   );
 }

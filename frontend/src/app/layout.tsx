@@ -1,9 +1,46 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "HP OfficeJet Pro · Local Control",
-  description: "Full-function local print dialog, eSCL scan studio, and IPP/eSCL network proxy",
+  title: {
+    default: "HP OfficeJet Pro · Local Control",
+    template: "%s · HP OfficeJet Pro",
+  },
+  description:
+    "Self-hosted local web cockpit for HP OfficeJet Pro printers with live PDF.js print/scan previews, manual duplex ADF, multi-page flatbed scanning, universal ink tracking, and IPP/eSCL proxy.",
+  applicationName: "HP OfficeJet Pro Local Control",
+  authors: [{ name: "IsraTech", url: "https://isratech.software" }],
+  creator: "IsraTech",
+  keywords: [
+    "HP OfficeJet Pro",
+    "local printer web UI",
+    "IPP proxy",
+    "eSCL scanner",
+    "manual duplex scan",
+    "self-hosted",
+  ],
+  robots: {
+    index: false,
+    follow: false,
+  },
+  appleWebApp: {
+    capable: true,
+    title: "HP Printer",
+    statusBarStyle: "black-translucent",
+  },
+  openGraph: {
+    title: "HP OfficeJet Pro · Local Control",
+    description:
+      "Fast, private local web control panel and IPP/eSCL proxy for HP OfficeJet Pro printers.",
+    type: "website",
+  },
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  themeColor: "#07090f",
+  colorScheme: "dark",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

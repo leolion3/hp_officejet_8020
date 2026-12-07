@@ -22,6 +22,8 @@ class PrinterSettings(BaseSettings):
     printer_username: str = Field(default="admin")
     printer_password: SecretStr | None = Field(default=None)
     printer_auth_mode: Literal["auto", "basic", "digest"] = Field(default="auto")
+    admin_lock_enabled: bool = Field(default=False)
+    public_ipp_port: int = Field(default=631, ge=1, le=65535)
     printer_verify_tls: bool = Field(default=False)
     printer_ca_bundle: str | None = Field(default=None)
     printer_max_concurrency: int = Field(default=2, ge=1, le=16)

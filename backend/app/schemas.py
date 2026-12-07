@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -328,6 +330,49 @@ class FlatbedFinishRequest(BaseModel):
     filename: str | None = Field(default=None, max_length=120)
 
 
+class DismissedAlertsState(BaseModel):
+    """Persisted dismissed status category tokens and structured alert keys."""
+
+    categories: list[str] = Field(default_factory=list)
+    alerts: list[str] = Field(default_factory=list)
+
+
+class AlertDismissRequest(BaseModel):
+    """Request to persist dismissal of a single alert or status category."""
+
+    kind: Literal["category", "alert"]
+    key: str = Field(min_length=1, max_length=256)
+
+
+class AlertRestoreRequest(BaseModel):
+    """Request to restore a specific dismissed alert/state, a whole kind, or all items."""
+
+    kind: Literal["category", "alert"] | None = None
+    key: str | None = Field(default=None, max_length=256)
+
+
+class OsDiagnosticsResponse(BaseModel):
+    """Live verification of OS-native IPP/AirPrint and eSCL scanner proxying."""
+
+    ipp_reachable: bool
+    ipp_status_hex: str = "0x0500"
+    ipp_status_name: str = "unknown"
+    ipp_transport: str = ""
+    make_and_model: str = ""
+    airprint_ready: bool = False
+    everywhere_ready: bool = False
+    ipp_versions: list[str] = Field(default_factory=list)
+    document_formats: list[str] = Field(default_factory=list)
+    urf_supported: list[str] = Field(default_factory=list)
+    rewritten_printer_uris: list[str] = Field(default_factory=list)
+    rewritten_icons: list[str] = Field(default_factory=list)
+    rewritten_strings_uri: str = ""
+    escl_reachable: bool = False
+    escl_version: str = ""
+    public_ipp_port: int = 631
+    error: str = ""
+
+
 class DashboardResponse(BaseModel):
     """Aggregated telemetry snapshot auto-fetched on load by /api/dashboard."""
 
@@ -340,6 +385,8 @@ class DashboardResponse(BaseModel):
     usage: UsageMetrics
     scanner: ScannerState
     capabilities: ScannerCapabilities
+    dismissed_alerts: DismissedAlertsState = Field(default_factory=DismissedAlertsState)
+    public_ipp_port: int = 631
     raw_snapshots: dict[str, str] = Field(default_factory=dict)
     errors: list[str] = Field(default_factory=list)
 
@@ -368,3 +415,25 @@ class HealthResponse(BaseModel):
 
     status: str
     printer_reachable: bool | None = None
+
+
+class AdminAuthStatusResponse(BaseModel):
+    """Current optional admin lockdown status and caller authentication state."""
+
+    lock_enabled: bool
+    authenticated: bool
+    credentials_configured: bool
+    username_hint: str = "admin"
+
+
+class AdminLoginRequest(BaseModel):
+    """Credentials submitted to unlock protected admin settings."""
+
+    username: str = Field(min_length=1, max_length=120)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class AdminLockUpdateRequest(BaseModel):
+    """Payload to enable or disable optional admin-settings lockdown."""
+
+    enabled: bool

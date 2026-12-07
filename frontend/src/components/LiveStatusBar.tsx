@@ -7,6 +7,7 @@ interface LiveStatusBarProps {
   connected: boolean;
   device: DeviceInfo;
   quietBusy: boolean;
+  adminLocked?: boolean;
   onQuickToggleQuiet: () => void;
 }
 
@@ -15,6 +16,7 @@ export function LiveStatusBar({
   connected,
   device,
   quietBusy,
+  adminLocked = false,
   onQuickToggleQuiet,
 }: LiveStatusBarProps) {
   const printBusy = live?.printer_state === "Printing" || (live?.active_print_jobs.length ?? 0) > 0;
@@ -54,14 +56,15 @@ export function LiveStatusBar({
         <button
           type="button"
           onClick={onQuickToggleQuiet}
-          disabled={quietBusy}
-          className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 font-medium transition ${
+          disabled={quietBusy || adminLocked}
+          title={adminLocked ? "Unlock admin settings to toggle Quiet Mode" : undefined}
+          className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 font-medium transition disabled:opacity-50 ${
             device.quiet_mode_enabled
               ? "border-indigo-500/50 bg-indigo-500/15 text-indigo-300 hover:bg-indigo-500/25"
               : "border-slate-700 bg-slate-950 text-slate-400 hover:text-slate-200"
           }`}
         >
-          <i className={`fa-solid ${quietBusy ? "fa-spinner fa-spin" : "fa-moon"}`} />
+          <i className={`fa-solid ${quietBusy ? "fa-spinner fa-spin" : adminLocked ? "fa-lock" : "fa-moon"}`} />
           <span>Quiet Mode: {device.quiet_mode_enabled ? "ON" : "OFF"}</span>
         </button>
       </div>
@@ -71,11 +74,11 @@ export function LiveStatusBar({
           {live.active_print_jobs.map((job) => (
             <div
               key={`ipp-${job.job_id}`}
-              className="inline-flex max-w-full items-center gap-2 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-sky-200"
+              className="inline-flex flex-wrap max-w-full items-center gap-2 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-sky-200"
             >
               <i className="fa-solid fa-spinner fa-spin text-[10px] shrink-0" />
               <span className="font-semibold shrink-0">Print #{job.job_id}:</span>
-              <span className="min-w-0 max-w-[180px] truncate">{job.name}</span>
+              <span className="break-words">{job.name}</span>
               <span className="font-mono text-[10px] text-sky-300 shrink-0">{job.state}</span>
             </div>
           ))}

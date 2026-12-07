@@ -66,10 +66,14 @@ markdown_extensions:
   - pymdownx.inlinehilite
 
 nav:
-  - Overview: index.md
-  - Installation: getting-started/installation.md
-  - Configuration: getting-started/configuration.md
-  - Web Interface: guides/web-ui.md
-  - OS Setup (IPP & eSCL): guides/os-setup.md
-  - Architecture: reference/architecture.md
+  - Welcome: index.md
+  - Everyday Guide:
+    - Using the Web App: guides/web-ui.md
+    - Connecting Your Devices: guides/os-setup.md
+  - Setup & Deployment:
+    - Installation: getting-started/installation.md
+    - Configuration: getting-started/configuration.md
+  - Technical Reference:
+    - Architecture & Protocols: reference/architecture.md
+    - API Reference: reference/api.md
   

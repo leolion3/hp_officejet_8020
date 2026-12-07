@@ -3,10 +3,14 @@
 import { useEffect, useState } from "react";
 import type { ControlApiClient } from "@/lib/controlApi";
 import type { ControlSnapshot, FirmwareControlInfo, NetAppsConfig } from "@/types/control";
+import type { AdminAuthStatus } from "@/types/printer";
 
 interface NetworkSecurityPanelProps {
   api: ControlApiClient;
   snapshot: ControlSnapshot;
+  adminAuth: AdminAuthStatus;
+  onToggleAdminLock: (enabled: boolean) => Promise<void>;
+  onLockAdmin: () => Promise<void>;
   onRefresh: () => Promise<void>;
 }
 
@@ -26,7 +30,14 @@ const PROTOCOL_KEYS: Array<{ key: keyof NetAppsConfig; label: string }> = [
   { key: "https_redirect", label: "Force HTTPS" },
 ];
 
-export function NetworkSecurityPanel({ api, snapshot, onRefresh }: NetworkSecurityPanelProps) {
+export function NetworkSecurityPanel({
+  api,
+  snapshot,
+  adminAuth,
+  onToggleAdminLock,
+  onLockAdmin,
+  onRefresh,
+}: NetworkSecurityPanelProps) {
   const [net, setNet] = useState<NetAppsConfig>(snapshot.net_apps);
   const [fw, setFw] = useState<FirmwareControlInfo>(snapshot.firmware);
   const [dirtyNet, setDirtyNet] = useState(false);
@@ -67,6 +78,67 @@ export function NetworkSecurityPanel({ api, snapshot, onRefresh }: NetworkSecuri
           {toast.text}
         </div>
       )}
+
+      {/* Web UI Admin Settings Lock */}
+      <section className="rounded-2xl border border-slate-800 bg-slate-900/75 p-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="min-w-0 flex-1 space-y-1">
+          <h2 className="font-display text-sm font-semibold uppercase tracking-wider text-slate-200 flex items-center gap-2">
+            <i className="fa-solid fa-user-shield text-sky-400" />
+            Web UI Admin Settings Lock
+          </h2>
+          <p className="text-xs text-slate-400 break-words">
+            Require the <code className="font-mono text-slate-300">.env</code> admin credentials (
+            <code className="font-mono text-slate-300">{adminAuth.username_hint}</code>) to access{" "}
+            <strong>System &amp; Ink</strong>, <strong>Maintenance</strong>,{" "}
+            <strong>Network &amp; FW</strong>, <strong>Jobs &amp; Logs</strong>, and{" "}
+            <strong>Raw XML</strong>. <strong>Overview</strong>, <strong>Print</strong>,{" "}
+            <strong>Scan</strong>, and <strong>Connect OS</strong> stay open without login.
+          </p>
+          {!adminAuth.credentials_configured && (
+            <p className="text-[11px] font-mono text-amber-300">
+              Set PRINTER_PASSWORD in .env to enable Admin Settings Lock.
+            </p>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={busy || (!adminAuth.lock_enabled && !adminAuth.credentials_configured)}
+            onClick={() =>
+              void runSave(async () => {
+                const next = !adminAuth.lock_enabled;
+                await onToggleAdminLock(next);
+                return {
+                  message: next
+                    ? "Admin Settings Lock enabled (Overview, Print & Scan remain open)."
+                    : "Admin Settings Lock disabled.",
+                };
+              })
+            }
+            className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition disabled:opacity-40 ${
+              adminAuth.lock_enabled
+                ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
+                : "border-slate-700 bg-slate-950 text-slate-300 hover:border-sky-500/50"
+            }`}
+          >
+            <i className={`fa-solid ${adminAuth.lock_enabled ? "fa-lock" : "fa-lock-open"}`} />
+            <span>Admin Lock: {adminAuth.lock_enabled ? "ON" : "OFF"}</span>
+          </button>
+
+          {adminAuth.lock_enabled && adminAuth.authenticated && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void onLockAdmin()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 px-3 py-2 text-xs font-semibold text-amber-200 transition"
+            >
+              <i className="fa-solid fa-right-from-bracket text-[11px]" />
+              <span>Lock Now</span>
+            </button>
+          )}
+        </div>
+      </section>
 
       {/* Adapters Grid */}
       <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -258,9 +330,9 @@ export function NetworkSecurityPanel({ api, snapshot, onRefresh }: NetworkSecuri
 
 function Row({ label, val }: { label: string; val: string }) {
   return (
-    <div className="py-1.5 flex items-center justify-between gap-3">
+    <div className="py-1.5 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
       <dt className="text-slate-400 shrink-0">{label}</dt>
-      <dd className="min-w-0 font-mono text-slate-200 text-right truncate" title={val}>
+      <dd className="min-w-0 font-mono text-slate-200 text-right break-all">
         {val}
       </dd>
     </div>

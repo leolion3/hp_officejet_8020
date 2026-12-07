@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import struct
 from typing import Any
+from urllib.parse import urlparse, urlunparse
 
 from app.schemas import IppJobInfo, PrintJobOptions
 
@@ -194,18 +195,221 @@ def parse_ipp_jobs(response_bytes: bytes) -> list[IppJobInfo]:
     return [_project_ipp_job(group) for group in _decode_ipp_groups(response_bytes, _TAG_JOB)]
 
 
+def build_ipp_get_capabilities(printer_uri: str) -> bytes:
+    """Build an IPP 2.0 Get-Printer-Attributes frame checking AirPrint & IPP Everywhere support."""
+    ipp_uri = _normalize_ipp_scheme(printer_uri)
+    requested = (
+        "printer-make-and-model",
+        "printer-state",
+        "printer-uri-supported",
+        "uri-security-supported",
+        "ipp-versions-supported",
+        "document-format-supported",
+        "urf-supported",
+        "printer-icons",
+        "printer-strings-uri",
+        "printer-device-id",
+        "color-supported",
+        "sides-supported",
+    )
+    parts = [
+        _encode_str(_TAG_CHARSET, "attributes-charset", "utf-8"),
+        _encode_str(_TAG_LANG, "attributes-natural-language", "en"),
+        _encode_str(_TAG_URI, "printer-uri", ipp_uri),
+    ]
+    for idx, attr_name in enumerate(requested):
+        parts.append(_encode_str(_TAG_KEYWORD, "requested-attributes" if idx == 0 else "", attr_name))
+    return _IPP_VERSION_20 + _IPP_OP_GET_PRINTER_ATTRS + _IPP_REQ_ID + bytes([_TAG_OPERATION]) + b"".join(parts) + bytes([_TAG_END])
+
+
+def parse_ipp_capabilities(response_bytes: bytes) -> dict[str, Any]:
+    """Extract driverless printing capability fields from a Get-Printer-Attributes response."""
+    code, status_name = parse_ipp_status(response_bytes)
+    groups = _decode_ipp_groups(response_bytes, _TAG_PRINTER)
+    attrs = groups[0] if groups else {}
+    formats = [str(v) for v in attrs.get("document-format-supported", [])]
+    urf = [str(v) for v in attrs.get("urf-supported", [])]
+    ipp_versions = [str(v) for v in attrs.get("ipp-versions-supported", [])]
+    uris = [str(v) for v in attrs.get("printer-uri-supported", [])]
+    icons = [str(v) for v in attrs.get("printer-icons", [])]
+    return {
+        "status_code": code,
+        "status_name": status_name,
+        "make_and_model": str(_first_val(attrs, "printer-make-and-model") or ""),
+        "ipp_versions": ipp_versions,
+        "document_formats": formats,
+        "urf_supported": urf,
+        "airprint_ready": "image/urf" in formats and len(urf) > 0,
+        "everywhere_ready": (
+            "image/pwg-raster" in formats or "application/pdf" in formats or "image/urf" in formats
+        ),
+        "printer_uris": uris,
+        "printer_icons": icons,
+        "strings_uri": str(_first_val(attrs, "printer-strings-uri") or ""),
+        "color_supported": bool(_first_val(attrs, "color-supported")),
+        "sides_supported": [str(v) for v in attrs.get("sides-supported", [])],
+    }
+
+
 def rewrite_ipp_printer_uri(frame: bytes, target_uri: str) -> bytes:
-    """Rewrite the printer-uri operation attribute inside a raw binary IPP request.
+    """Rewrite printer-uri and job-uri operation attributes inside a raw binary IPP request.
 
     Hoare Triple:
         {P}: frame is raw binary IPP request bytes; target_uri is non-empty URI string.
-        C:   Walk Operation Attributes (group 0x01) and replace printer-uri (0x45) value.
+        C:   Walk Operation Attributes (group 0x01) and rewrite printer-uri / job-uri (0x45) values.
         {Q}: Returns valid binary IPP frame targeting target_uri, or original frame if malformed.
     """
     if len(frame) < 9 or frame[8] != _TAG_OPERATION:
         return frame
-    new_uri = _normalize_ipp_scheme(target_uri).encode("utf-8")
-    return _scan_and_replace_uri(frame, new_uri)
+    normalized = _normalize_ipp_scheme(target_uri)
+    parsed_target = urlparse(normalized)
+    out = bytearray(frame[:9])
+    pos, length = 9, len(frame)
+    # Loop invariant: out holds all rewritten operation attributes prior to byte offset pos.
+    while pos < length:
+        tag = frame[pos]
+        if tag <= 0x0F:
+            out.extend(frame[pos:])
+            return bytes(out)
+        if pos + 5 > length:
+            return frame
+        name_len = struct.unpack(">H", frame[pos + 1 : pos + 3])[0]
+        val_len_pos = pos + 3 + name_len
+        if val_len_pos + 2 > length:
+            return frame
+        val_len = struct.unpack(">H", frame[val_len_pos : val_len_pos + 2])[0]
+        val_end = val_len_pos + 2 + val_len
+        if val_end > length:
+            return frame
+        name = frame[pos + 3 : val_len_pos]
+        if tag == _TAG_URI and name == b"printer-uri":
+            new_val = normalized.encode("utf-8")
+            out.extend(frame[pos:val_len_pos])
+            out.extend(struct.pack(">H", len(new_val)))
+            out.extend(new_val)
+        elif tag == _TAG_URI and name == b"job-uri":
+            orig = frame[val_len_pos + 2 : val_end].decode("utf-8", errors="ignore")
+            rewritten_job = _rewrite_uri_authority(orig, parsed_target.scheme, parsed_target.netloc)
+            new_val = rewritten_job.encode("utf-8")
+            out.extend(frame[pos:val_len_pos])
+            out.extend(struct.pack(">H", len(new_val)))
+            out.extend(new_val)
+        else:
+            out.extend(frame[pos:val_end])
+        pos = val_end
+    return bytes(out)
+
+
+def rewrite_ipp_response_uris(
+    frame: bytes,
+    printer_host: str,
+    public_ipp_netloc: str,
+    public_ipps_netloc: str,
+    public_http_scheme: str,
+    public_http_netloc: str,
+) -> bytes:
+    """Rewrite printer-hosted URI attributes inside a binary IPP response to point to the proxy.
+
+    Ensures macOS AirPrint / IPP Everywhere clients (which inspect printer-uri-supported,
+    printer-icons, printer-strings-uri, job-uri, etc.) always connect through this proxy
+    instead of trying to reach an isolated physical printer IP directly.
+    """
+    if len(frame) < 9 or not public_http_netloc:
+        return frame
+    out = bytearray(frame[:8])
+    pos, length = 8, len(frame)
+    last_name = ""
+    target_host_lower = printer_host.strip().lower()
+    uri_attr_names = {
+        "printer-uri-supported",
+        "job-uri",
+        "job-printer-uri",
+        "printer-icons",
+        "printer-strings-uri",
+        "printer-more-info",
+        "printer-supply-info-uri",
+        "printer-config-change-uri",
+    }
+    # Loop invariant: out holds all rewritten IPP header/group/attribute bytes before pos.
+    while pos < length:
+        tag = frame[pos]
+        if tag == _TAG_END:
+            out.extend(frame[pos:])
+            return bytes(out)
+        if tag <= 0x0F:
+            out.append(tag)
+            last_name = ""
+            pos += 1
+            continue
+        if pos + 5 > length:
+            return frame
+        name_len = struct.unpack(">H", frame[pos + 1 : pos + 3])[0]
+        val_len_pos = pos + 3 + name_len
+        if val_len_pos + 2 > length:
+            return frame
+        val_len = struct.unpack(">H", frame[val_len_pos : val_len_pos + 2])[0]
+        val_end = val_len_pos + 2 + val_len
+        if val_end > length:
+            return frame
+        raw_name = frame[pos + 3 : val_len_pos].decode("utf-8", errors="ignore")
+        attr_name = raw_name or last_name
+        if raw_name:
+            last_name = raw_name
+        if tag == _TAG_URI:
+            orig_uri = frame[val_len_pos + 2 : val_end].decode("utf-8", errors="ignore")
+            rewritten = _rewrite_response_uri(
+                orig_uri,
+                attr_name,
+                target_host_lower,
+                uri_attr_names,
+                public_ipp_netloc,
+                public_ipps_netloc,
+                public_http_scheme,
+                public_http_netloc,
+            )
+            new_val = rewritten.encode("utf-8")
+            out.extend(frame[pos:val_len_pos])
+            out.extend(struct.pack(">H", len(new_val)))
+            out.extend(new_val)
+        else:
+            out.extend(frame[pos:val_end])
+        pos = val_end
+    return bytes(out)
+
+
+def _rewrite_response_uri(
+    orig_uri: str,
+    attr_name: str,
+    printer_host_lower: str,
+    uri_attr_names: set[str],
+    public_ipp_netloc: str,
+    public_ipps_netloc: str,
+    public_http_scheme: str,
+    public_http_netloc: str,
+) -> str:
+    parsed = urlparse(orig_uri)
+    if not parsed.scheme or not parsed.netloc:
+        return orig_uri
+    host_matches = (parsed.hostname or "").lower() == printer_host_lower
+    if not host_matches and attr_name not in uri_attr_names:
+        return orig_uri
+    scheme = parsed.scheme.lower()
+    if scheme == "ipp" and public_ipp_netloc:
+        path = parsed.path or "/ipp/print"
+        return urlunparse(("ipp", public_ipp_netloc, path, parsed.params, parsed.query, parsed.fragment))
+    if scheme == "ipps" and public_ipps_netloc:
+        path = parsed.path or "/ipp/print"
+        return urlunparse(("ipps", public_ipps_netloc, path, parsed.params, parsed.query, parsed.fragment))
+    if scheme in ("http", "https") and public_http_netloc:
+        return urlunparse((public_http_scheme, public_http_netloc, parsed.path, parsed.params, parsed.query, parsed.fragment))
+    return orig_uri
+
+
+def _rewrite_uri_authority(orig_uri: str, new_scheme: str, new_netloc: str) -> str:
+    parsed = urlparse(orig_uri)
+    if not parsed.scheme or not parsed.netloc:
+        return orig_uri
+    return urlunparse((new_scheme, new_netloc, parsed.path, parsed.params, parsed.query, parsed.fragment))
 
 
 def _decode_ipp_groups(frame: bytes, target_group: int) -> list[dict[str, list[Any]]]:
@@ -284,41 +488,6 @@ def _project_ipp_job(group: dict[str, list[Any]]) -> IppJobInfo:
 def _first_val(group: dict[str, list[Any]], key: str) -> Any:
     values = group.get(key)
     return values[0] if values else None
-
-
-def _scan_and_replace_uri(frame: bytes, new_uri: bytes) -> bytes:
-    # Loop invariant: pos points to the next tag byte within operation group 0x01.
-    pos, length = 9, len(frame)
-    while pos < length:
-        tag = frame[pos]
-        if tag <= 0x0F:
-            return frame
-        replacement, next_pos = _inspect_attribute(frame, pos, tag, new_uri)
-        if replacement is not None:
-            return replacement
-        if next_pos <= pos:
-            return frame
-        pos = next_pos
-    return frame
-
-
-def _inspect_attribute(
-    frame: bytes, pos: int, tag: int, new_uri: bytes
-) -> tuple[bytes | None, int]:
-    if pos + 5 > len(frame):
-        return None, len(frame)
-    name_len = struct.unpack(">H", frame[pos + 1 : pos + 3])[0]
-    val_len_pos = pos + 3 + name_len
-    if val_len_pos + 2 > len(frame):
-        return None, len(frame)
-    val_len = struct.unpack(">H", frame[val_len_pos : val_len_pos + 2])[0]
-    val_end = val_len_pos + 2 + val_len
-    if val_end > len(frame):
-        return None, len(frame)
-    name = frame[pos + 3 : val_len_pos]
-    if tag == _TAG_URI and name == b"printer-uri":
-        return frame[:val_len_pos] + struct.pack(">H", len(new_uri)) + new_uri + frame[val_end:], val_end
-    return None, val_end
 
 
 def _build_operation_group(ipp_uri: str, job_name: str, mime_type: str) -> bytes:

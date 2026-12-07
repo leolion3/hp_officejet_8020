@@ -161,7 +161,7 @@ export function PrintDialogCard({ api, duplexInstalled }: PrintDialogCardProps) 
             <i className="fa-solid fa-cloud-arrow-up text-xl text-sky-400 mb-1.5" />
             {file ? (
               <div className="min-w-0">
-                <p className="text-sm font-semibold text-white truncate" title={file.name}>{file.name}</p>
+                <p className="text-sm font-semibold text-white break-words">{file.name}</p>
                 <p className="font-mono text-xs text-slate-400 mt-0.5">
                   {(file.size / 1024).toFixed(1)} KB
                   {pdfPageCount ? ` · ${pdfPageCount} page(s)` : ""} · Click to change

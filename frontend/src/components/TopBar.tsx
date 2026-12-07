@@ -1,6 +1,6 @@
 "use client";
 
-import type { DeviceInfo } from "@/types/printer";
+import type { AdminAuthStatus, DeviceInfo } from "@/types/printer";
 
 export type WorkspaceTab =
   | "print"
@@ -12,6 +12,14 @@ export type WorkspaceTab =
   | "logs"
   | "connect"
   | "inspector";
+
+export const ADMIN_TABS: ReadonlySet<WorkspaceTab> = new Set<WorkspaceTab>([
+  "system",
+  "maintenance",
+  "network",
+  "logs",
+  "inspector",
+]);
 
 export const TAB_META: Record<WorkspaceTab, { label: string; icon: string }> = {
   print: { label: "Print", icon: "fa-print" },
@@ -40,22 +48,26 @@ interface TopBarProps {
   multiTabMode: boolean;
   alertCount: number;
   snapshotCount: number;
+  adminAuth: AdminAuthStatus;
   onPollChange: (seconds: number) => void;
   onRefresh: () => void;
   onSelectTab: (tab: WorkspaceTab, additive: boolean) => void;
   onToggleMultiTab: () => void;
+  onLockAdmin: () => void;
 }
 
 export function TopBar(props: TopBarProps) {
   const syncTime = formatTime(props.fetchedAt);
+  const isAdminLocked = props.adminAuth.lock_enabled && !props.adminAuth.authenticated;
 
   function renderTabButton(tab: WorkspaceTab, prominent = false) {
     const meta = TAB_META[tab];
     const active = props.activeTabs.includes(tab);
+    const lockedTab = isAdminLocked && ADMIN_TABS.has(tab);
     const badge =
       tab === "overview" && props.alertCount > 0
         ? String(props.alertCount)
-        : tab === "inspector" && props.snapshotCount > 0
+        : tab === "inspector" && props.snapshotCount > 0 && !lockedTab
           ? String(props.snapshotCount)
           : undefined;
 
@@ -76,6 +88,9 @@ export function TopBar(props: TopBarProps) {
       >
         <i className={`fa-solid ${meta.icon} text-[11px]`} />
         <span>{meta.label}</span>
+        {lockedTab && (
+          <i className="fa-solid fa-lock text-[9px] text-amber-400" title="Admin login required" />
+        )}
         {badge && (
           <span
             className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] ${
@@ -103,7 +118,7 @@ export function TopBar(props: TopBarProps) {
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 flex-wrap">
-              <h1 className="font-display text-base sm:text-lg font-bold tracking-tight text-white truncate">
+              <h1 className="font-display text-base sm:text-lg font-bold tracking-tight text-white break-words">
                 {props.device.model}
               </h1>
               {props.device.sku && (
@@ -112,15 +127,43 @@ export function TopBar(props: TopBarProps) {
                 </span>
               )}
             </div>
-            <p className="font-mono text-[10px] sm:text-[11px] text-slate-400 truncate">
-              {props.printerUrl}
-              {props.device.firmware !== "Unknown" ? ` · FW ${props.device.firmware}` : ""}
-              {syncTime ? ` · Synced ${syncTime}` : ""}
-            </p>
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] sm:text-[11px] text-slate-400">
+              <span className="break-all">{props.printerUrl}</span>
+              {props.device.firmware !== "Unknown" && (
+                <span className="break-all">· FW {props.device.firmware}</span>
+              )}
+              {syncTime && <span>· Synced {syncTime}</span>}
+            </div>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {props.adminAuth.lock_enabled && (
+            <button
+              type="button"
+              onClick={() => {
+                if (isAdminLocked) {
+                  props.onSelectTab("network", false);
+                } else {
+                  props.onLockAdmin();
+                }
+              }}
+              title={
+                isAdminLocked
+                  ? "Admin settings are locked — click to sign in"
+                  : "Signed in as admin — click to lock admin settings"
+              }
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                isAdminLocked
+                  ? "border-amber-500/45 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25"
+                  : "border-emerald-500/45 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
+              }`}
+            >
+              <i className={`fa-solid ${isAdminLocked ? "fa-lock" : "fa-lock-open"} text-[11px]`} />
+              <span>{isAdminLocked ? "Admin Locked" : "Lock Admin"}</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={props.onToggleMultiTab}
@@ -167,22 +210,22 @@ export function TopBar(props: TopBarProps) {
       </div>
 
       <nav
-        className="mt-3 -mx-1 flex items-center gap-2 overflow-x-auto border-t border-slate-800/80 px-1 pt-3 pb-1"
+        className="mt-2.5 flex flex-wrap items-center gap-1.5 sm:gap-2 border-t border-slate-800/80 pt-2.5"
         aria-label="Primary"
       >
-        <div className="flex items-center gap-1 rounded-xl border border-sky-500/30 bg-sky-500/10 p-1 shrink-0">
+        <div className="flex flex-wrap items-center gap-1 rounded-xl border border-sky-500/30 bg-sky-500/10 p-1">
           {PRIMARY_TABS.map((tab) => renderTabButton(tab, true))}
         </div>
 
-        <span className="h-5 w-px bg-slate-800 shrink-0" />
+        <span className="hidden md:inline-block h-5 w-px bg-slate-800 shrink-0" />
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex flex-wrap items-center gap-1">
           {CORE_TABS.map((tab) => renderTabButton(tab))}
         </div>
 
-        <span className="h-5 w-px bg-slate-800 shrink-0 ml-auto" />
+        <span className="hidden lg:inline-block h-5 w-px bg-slate-800 shrink-0 ml-auto" />
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex flex-wrap items-center gap-1">
           {TOOL_TABS.map((tab) => renderTabButton(tab))}
         </div>
       </nav>
